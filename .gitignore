@@ -1,0 +1,16 @@
+# Xcode / SwiftPM
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+output/
+*.ipa
+*.xcarchive
+
+# Python / OS
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

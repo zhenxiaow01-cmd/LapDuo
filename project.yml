@@ -1,0 +1,74 @@
+name: LapDuo
+options:
+  bundleIdPrefix: com.lapduo
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  LapDuoCore:
+    path: Packages/LapDuoCore
+
+targets:
+  LapDuo:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "**/*.md"
+    dependencies:
+      - package: LapDuoCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 折本
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleLightContent
+        INFOPLIST_KEY_UIViewControllerBasedStatusBarAppearance: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSCameraUsageDescription: "扫描电脑端 LapDuo 被控端二维码，一键完成远程桌面连接配对。"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "支持使用系统语音听写将整句中文指令直接发往远程电脑输入框。"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: 折本
+        CFBundleURLTypes:
+          - CFBundleURLName: com.lapduo.remote
+            CFBundleURLSchemes:
+              - lapduo
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "在局域网或 Tailscale 内连接 Windows 被控端，传输低延迟远程桌面画面与触控板输入。"
+        NSCameraUsageDescription: "扫描电脑端 LapDuo 被控端二维码，一键完成远程桌面连接配对。"
+        NSMicrophoneUsageDescription: "支持使用系统语音听写将整句中文指令直接发往远程电脑输入框。"
+        UIApplicationSupportsIndirectInputEvents: true
+        CADisableMinimumFrameDurationOnPhone: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+
+schemes:
+  LapDuo:
+    build:
+      targets:
+        LapDuo: all
+    run:
+      config: Debug
+    archive:
+      config: Release

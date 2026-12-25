@@ -1,0 +1,124 @@
+import Combine
+import Foundation
+import LapDuoCore
+
+/// Persists saved remote Windows hosts, user-customized AI Macro buttons, and tactile preferences.
+/// Uses backward-compatible JSON keys so future app upgrades via 全能签 never lose saved hosts or macros.
+@MainActor
+final class LapDuoSettingsStore: ObservableObject {
+    @Published var savedHosts: [HostPairingPayload] {
+        didSet { persistJSON(savedHosts, key: Keys.savedHosts) }
+    }
+
+    @Published var aiMacros: [AIMacroButton] {
+        didSet { persistJSON(aiMacros, key: Keys.aiMacros) }
+    }
+
+    @Published var hapticProfile: HapticIntensityProfile {
+        didSet {
+            UserDefaults.standard.set(hapticProfile.rawValue, forKey: Keys.hapticProfile)
+            TapticEngineManager.shared.profile = hapticProfile
+        }
+    }
+
+    @Published var trackpadSensitivity: Double {
+        didSet { UserDefaults.standard.set(trackpadSensitivity, forKey: Keys.trackpadSensitivity) }
+    }
+
+    @Published var forceLaptopSplit: Bool {
+        didSet { UserDefaults.standard.set(forceLaptopSplit, forKey: Keys.forceLaptopSplit) }
+    }
+
+    @Published var preferLaptopSplitWhenFlat: Bool {
+        didSet { UserDefaults.standard.set(preferLaptopSplitWhenFlat, forKey: Keys.preferLaptopSplitWhenFlat) }
+    }
+
+    @Published var streamFPS: Int {
+        didSet { UserDefaults.standard.set(streamFPS, forKey: Keys.streamFPS) }
+    }
+
+    @Published var streamQuality: Int {
+        didSet { UserDefaults.standard.set(streamQuality, forKey: Keys.streamQuality) }
+    }
+
+    private enum Keys {
+        static let savedHosts = "com.lapduo.savedHosts.v1"
+        static let aiMacros = "com.lapduo.aiMacros.v1"
+        static let hapticProfile = "com.lapduo.hapticProfile.v1"
+        static let trackpadSensitivity = "com.lapduo.trackpadSensitivity.v1"
+        static let forceLaptopSplit = "com.lapduo.forceLaptopSplit.v1"
+        static let preferLaptopSplitWhenFlat = "com.lapduo.preferLaptopSplitWhenFlat.v1"
+        static let streamFPS = "com.lapduo.streamFPS.v1"
+        static let streamQuality = "com.lapduo.streamQuality.v1"
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+
+        if let data = defaults.data(forKey: Keys.savedHosts),
+           let decoded = try? JSONDecoder().decode([HostPairingPayload].self, from: data) {
+            self.savedHosts = decoded
+        } else {
+            self.savedHosts = []
+        }
+
+        if let data = defaults.data(forKey: Keys.aiMacros),
+           let decoded = try? JSONDecoder().decode([AIMacroButton].self, from: data),
+           !decoded.isEmpty {
+            self.aiMacros = decoded
+        } else {
+            self.aiMacros = AIMacroButton.defaultPresets
+        }
+
+        let rawHaptic = defaults.string(forKey: Keys.hapticProfile) ?? HapticIntensityProfile.crispMechanical.rawValue
+        let profile = HapticIntensityProfile(rawValue: rawHaptic) ?? .crispMechanical
+        self.hapticProfile = profile
+        TapticEngineManager.shared.profile = profile
+
+        let sens = defaults.double(forKey: Keys.trackpadSensitivity)
+        self.trackpadSensitivity = sens > 0.1 ? sens : 1.15
+
+        if defaults.object(forKey: Keys.forceLaptopSplit) != nil {
+            self.forceLaptopSplit = defaults.bool(forKey: Keys.forceLaptopSplit)
+        } else {
+            // Default true so even flat unfolded or single-screen preview shows the signature Upper-Screen + Lower-Deck split!
+            self.forceLaptopSplit = true
+        }
+
+        if defaults.object(forKey: Keys.preferLaptopSplitWhenFlat) != nil {
+            self.preferLaptopSplitWhenFlat = defaults.bool(forKey: Keys.preferLaptopSplitWhenFlat)
+        } else {
+            self.preferLaptopSplitWhenFlat = true
+        }
+
+        let fps = defaults.integer(forKey: Keys.streamFPS)
+        self.streamFPS = (fps >= 5 && fps <= 60) ? fps : 24
+
+        let qual = defaults.integer(forKey: Keys.streamQuality)
+        self.streamQuality = (qual >= 25 && qual <= 95) ? qual : 70
+    }
+
+    func upsertHost(_ payload: HostPairingPayload) {
+        var list = savedHosts
+        if let idx = list.firstIndex(where: { $0.id == payload.id }) {
+            list[idx] = payload
+        } else {
+            list.insert(payload, at: 0)
+        }
+        savedHosts = list
+    }
+
+    func removeHost(_ payload: HostPairingPayload) {
+        savedHosts.removeAll { $0.id == payload.id }
+    }
+
+    func resetMacrosToDefault() {
+        aiMacros = AIMacroButton.defaultPresets
+    }
+
+    private func persistJSON<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}

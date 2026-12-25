@@ -1,0 +1,21 @@
+{
+  "name": "折本 LapDuo 官方源",
+  "identifier": "com.lapduo.source",
+  "subtitle": "iPhone Duo 半折叠远程掌上笔记本 · 上屏 100% 零遮挡桌面/终端 · 下屏 Taptic 机械触控座 + AI 快捷宏",
+  "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
+  "apps": [
+    {
+      "name": "折本",
+      "bundleIdentifier": "com.lapduo.remote",
+      "developerName": "LapDuo",
+      "version": "1.0.0",
+      "versionDate": "2026-12-25",
+      "versionDescription": "v1.0.0 首发正式版：1) 专为 iPhone Duo 半折叠笔记本形态（90°–135°）打造，上半屏 100% 无任何悬浮按钮遮挡纯净显示 Windows 远程桌面或 PowerShell 终端；2) 下半屏整块化身带 CoreHaptics 多级微动段落震感的虚拟触控板（含右侧棘轮滚轮条、微动左右键与拖拽锁）+ 68 键机械键盘；3) 折痕下方第一排内置可自定义『AI 快捷宏按键栏』（继续 ⏎、确认执行、一键置顶反重力 Antigravity、中文/语音整句直输电脑免切输入法）；4) 配套零依赖 Windows 被控端扫码秒连，不锁死电脑物理显示器。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.0.0/LapDuo-unsigned.ipa",
+      "localizedDescription": "参考向日葵远程桌面体验、专为 iPhone Duo 折叠屏与 iOS 27 原生铰链 API 打造的掌上远程笔记本：上半屏 100% 零遮挡远程画面/终端，下半屏 Taptic 机械触控板 + 全能键盘 + AI 快捷宏按键栏。",
+      "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
+      "tintColor": "FF8A00",
+      "size": 3200000
+    }
+  ]
+}
