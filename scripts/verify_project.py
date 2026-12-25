@@ -107,6 +107,7 @@ def verify_structure() -> None:
         "Packages/LapDuoCore/Package.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Posture/DuoLaptopGeometry.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Protocol/LapDuoProtocol.swift",
+        "Packages/LapDuoCore/Sources/LapDuoCore/Relay/AnywhereRelayCodec.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Input/TrackpadKinematics.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Macros/AIMacroModels.swift",
         "Packages/LapDuoCore/Tests/LapDuoCoreTests/LapDuoCoreTests.swift",
@@ -117,6 +118,7 @@ def verify_structure() -> None:
         "App/Haptics/TapticEngineManager.swift",
         "App/Duo/DuoPostureBridge.swift",
         "App/Session/LapDuoSettingsStore.swift",
+        "App/Session/AnywhereRelayTransport.swift",
         "App/Session/RemoteSessionClient.swift",
         "App/Stage/UpperScreenStageView.swift",
         "App/Deck/TapticTrackpadView.swift",
@@ -133,6 +135,8 @@ def verify_structure() -> None:
         "App/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark.png",
         "App/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted.png",
         "host/qr_svg.py",
+        "host/host_settings.py",
+        "host/mqtt_bridge.py",
         "host/lapduo_host.py",
         "host/start_host.bat",
     ]
@@ -188,13 +192,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "1.0.0"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "1.1.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "1.0.0", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v1.0.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "1.1.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v1.1.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     wf = (ROOT / ".github/workflows/build-ipa.yml").read_text(encoding="utf-8")
     check("runs-on: xcode-27" in wf, "Workflow must use xcode-27 runner")

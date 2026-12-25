@@ -9,8 +9,10 @@ output/
 *.ipa
 *.xcarchive
 
-# Python / OS
+# Python / OS / Local Host Identity
 __pycache__/
 *.py[cod]
+host/host_config.json
+host/bin/
 .DS_Store
 Thumbs.db

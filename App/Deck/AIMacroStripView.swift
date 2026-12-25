@@ -347,7 +347,7 @@ struct AIMacroStripView: View {
         } else {
             anglePart = posture == .laptopHalfFold ? "折本" : "双屏"
         }
-        return "\(anglePart) · \(session.latencyMs)ms · \(max(1, session.measuredFPS))fps"
+        return "\(session.routeBadge) · \(anglePart) · \(session.latencyMs)ms · \(max(1, session.measuredFPS))fps"
     }
 
     private func submitPrompt(withEnter: Bool) {

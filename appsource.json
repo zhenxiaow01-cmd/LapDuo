@@ -1,21 +1,21 @@
 {
   "name": "折本 LapDuo 官方源",
   "identifier": "com.lapduo.source",
-  "subtitle": "iPhone Duo 半折叠远程掌上笔记本 · 上屏 100% 零遮挡桌面/终端 · 下屏 Taptic 机械触控座 + AI 快捷宏",
+  "subtitle": "iPhone Duo 半折叠远程掌上笔记本 · 9 位识别码随时随地免密远控 · 上屏 100% 零遮挡 · 下屏机械触控座 + AI 快捷宏",
   "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
   "apps": [
     {
       "name": "折本",
       "bundleIdentifier": "com.lapduo.remote",
       "developerName": "LapDuo",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "versionDate": "2026-12-25",
-      "versionDescription": "v1.0.0 首发正式版：1) 专为 iPhone Duo 半折叠笔记本形态（90°–135°）打造，上半屏 100% 无任何悬浮按钮遮挡纯净显示 Windows 远程桌面或 PowerShell 终端；2) 下半屏整块化身带 CoreHaptics 多级微动段落震感的虚拟触控板（含右侧棘轮滚轮条、微动左右键与拖拽锁）+ 68 键机械键盘；3) 折痕下方第一排内置可自定义『AI 快捷宏按键栏』（继续 ⏎、确认执行、一键置顶反重力 Antigravity、中文/语音整句直输电脑免切输入法）；4) 配套零依赖 Windows 被控端扫码秒连，不锁死电脑物理显示器。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.0.0/LapDuo-unsigned.ipa",
-      "localizedDescription": "参考向日葵远程桌面体验、专为 iPhone Duo 折叠屏与 iOS 27 原生铰链 API 打造的掌上远程笔记本：上半屏 100% 零遮挡远程画面/终端，下半屏 Taptic 机械触控板 + 全能键盘 + AI 快捷宏按键栏。",
+      "versionDescription": "v1.1.0 固定 9 位本机识别码 + 随时随地免密远控大升级：1) 新增向日葵式『9 位永久本机识别码（如 518 392 746）』，无需再记 IP 与端口；2) 彻底告别每次输入动态验证码——支持『免密码直连』或『长期固定密码』，且手机首次连接后自动签发永久信任设备令牌，生成『我的常驻电脑』卡片，以后在外随时点一下卡片零输码秒进远程桌面；3) 新增『局域网直连 + Cloudflare 高速公网隧道 + 5G 异地中继』三通道自动穿透，在外用 5G 流量也能随时随地远程接管电脑与反重力 Antigravity。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.1.0/LapDuo-unsigned.ipa",
+      "localizedDescription": "参考向日葵远程桌面、专为 iPhone Duo 折叠屏打造的随时随地远程掌上笔记本：9 位固定识别码免每次验证码直连，上半屏 100% 零遮挡远程画面/终端，下半屏 Taptic 机械触控板 + 全能键盘 + AI 快捷宏按键栏。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
       "tintColor": "FF8A00",
-      "size": 693503
+      "size": 715000
     }
   ]
 }

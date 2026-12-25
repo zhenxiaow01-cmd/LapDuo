@@ -10,6 +10,11 @@ struct LapDuoApp: App {
         WindowGroup {
             LapDuoRootView(session: session, settings: settings)
                 .preferredColorScheme(.dark)
+                .onAppear {
+                    session.onTrustedHostBound = { boundPayload in
+                        settings.upsertHost(boundPayload)
+                    }
+                }
                 .onOpenURL { url in
                     if let payload = HostPairingPayload.parse(qrString: url.absoluteString) {
                         TapticEngineManager.shared.aiMacroFire()

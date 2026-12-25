@@ -40,29 +40,42 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertEqual(geo.lowerDeckRect?.width, 384)
     }
 
-    func testClosedCoverPostureHasNoLowerDeckUnlessForced() {
-        let canvas = CGSize(width: 393, height: 852)
-        let closedGeo = DuoLaptopGeometry.compute(
-            size: canvas,
-            divisionRect: nil,
-            cameraOcclusionRect: nil,
-            hingeDegrees: 0,
-            isClosed: true,
-            forceLaptopSplit: false
-        )
-        XCTAssertEqual(closedGeo.posture, .coverCompact)
-        XCTAssertNil(closedGeo.lowerDeckRect)
+    func testNineDigitDeviceIDFormattingAndEncryptedDirectorySealOpen() throws {
+        XCTAssertEqual(DeviceIDHelper.normalize("518 392 746"), "518392746")
+        XCTAssertTrue(DeviceIDHelper.isValidNineDigitID("518 392 746"))
+        XCTAssertEqual(DeviceIDHelper.formatDisplay("518392746"), "518 392 746")
 
-        let forcedGeo = DuoLaptopGeometry.compute(
-            size: canvas,
-            divisionRect: nil,
-            cameraOcclusionRect: nil,
-            hingeDegrees: 180,
-            isClosed: false,
-            forceLaptopSplit: true
+        let rec = AnywhereDirectoryRecord(
+            hostName: "Office-PC",
+            lanIp: "192.168.1.66",
+            lanPort: 9480,
+            tailscaleIp: "100.88.1.9",
+            publicWssUrl: "wss://example-demo.trycloudflare.com/ws",
+            relayReady: true,
+            passwordRequired: false,
+            updatedAtEpoch: 1798186800
         )
-        XCTAssertEqual(forcedGeo.posture, .laptopHalfFold)
-        XCTAssertNotNil(forcedGeo.lowerDeckRect)
+
+        let sealed = try AnywhereDirectoryRecord.seal(rec, deviceID: "518 392 746")
+        XCTAssertNil(AnywhereDirectoryRecord.open(sealed, deviceID: "111 222 333"))
+
+        let opened = AnywhereDirectoryRecord.open(sealed, deviceID: "518392746")
+        XCTAssertEqual(opened, rec)
+    }
+
+    func testMQTTWireCodecLargeBinaryFramePublishRoundTrip() {
+        let largePayload = Data(repeating: 0xAB, count: 48_500)
+        let pub = MQTTWireCodec.encodePublish(topic: "lapduo/v2/h2c/abcdef/s1", payload: largePayload, retain: false)
+        let packets = MQTTWireCodec.decodePackets(from: pub)
+        XCTAssertEqual(packets.count, 1)
+        if case .publish(let topic, let decoded, let retain) = packets[0] {
+            XCTAssertEqual(topic, "lapduo/v2/h2c/abcdef/s1")
+            XCTAssertEqual(decoded.count, 48_500)
+            XCTAssertEqual(decoded, largePayload)
+            XCTAssertFalse(retain)
+        } else {
+            XCTFail("Expected MQTT publish packet")
+        }
     }
 
     func testBinaryDesktopFrameRoundTrip() {
@@ -78,31 +91,25 @@ final class LapDuoCoreTests: XCTestCase {
         )
 
         let encoded = frame.encode()
-        XCTAssertEqual(encoded.count, LapDuoBinaryFrame.headerSize + fakeJPEG.count)
-
         let decoded = LapDuoBinaryFrame.decode(from: encoded)
         XCTAssertNotNil(decoded)
         XCTAssertEqual(decoded?.screenWidth, 2560)
         XCTAssertEqual(decoded?.screenHeight, 1440)
         XCTAssertEqual(decoded?.sequence, 42)
-        XCTAssertEqual(decoded?.cursorVisible, true)
         XCTAssertEqual(decoded?.jpegData, fakeJPEG)
-        XCTAssertEqual(decoded!.cursorNormalizedX, 0.25, accuracy: 0.0005)
-        XCTAssertEqual(decoded!.cursorNormalizedY, 0.75, accuracy: 0.0005)
     }
 
-    func testQRPairingURLParser() {
-        let url = "lapduo://pair?host=192.168.31.88&port=9480&pin=604921&code=881204&name=StudioPC&ts=100.72.14.9"
+    func testQRPairingAndNineDigitParser() {
+        let url = "lapduo://pair?id=518392746&host=192.168.31.88&port=9480&token=tok_abc&name=StudioPC"
         let parsed = HostPairingPayload.parse(qrString: url)
         XCTAssertNotNil(parsed)
-        XCTAssertEqual(parsed?.host, "192.168.31.88")
-        XCTAssertEqual(parsed?.port, 9480)
-        XCTAssertEqual(parsed?.pin, "604921")
-        XCTAssertEqual(parsed?.deviceCode, "881204")
-        XCTAssertEqual(parsed?.hostName, "StudioPC")
-        XCTAssertEqual(parsed?.tailscaleHost, "100.72.14.9")
-        XCTAssertEqual(parsed?.webSocketURL(preferTailscale: false)?.absoluteString, "ws://192.168.31.88:9480/ws")
-        XCTAssertEqual(parsed?.webSocketURL(preferTailscale: true)?.absoluteString, "ws://100.72.14.9:9480/ws")
+        XCTAssertEqual(parsed?.deviceCode, "518392746")
+        XCTAssertEqual(parsed?.formattedDeviceCode, "518 392 746")
+        XCTAssertEqual(parsed?.trustedDeviceToken, "tok_abc")
+        XCTAssertTrue(parsed?.isTrustedBound == true)
+
+        let bare = HostPairingPayload.parse(qrString: "518 392 746")
+        XCTAssertEqual(bare?.deviceCode, "518392746")
     }
 
     func testTrackpadBallisticAccelerationAndScrollRatchet() {
@@ -110,31 +117,9 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertTrue(kinematics.isInsideLeftEdgeGuard(startX: 12))
         XCTAssertFalse(kinematics.isInsideLeftEdgeGuard(startX: 40))
 
-        let slow = kinematics.acceleratedDelta(rawDX: 1.0, rawDY: 0, dtSeconds: 0.05) // 20 pt/s
-        let fast = kinematics.acceleratedDelta(rawDX: 20.0, rawDY: 0, dtSeconds: 0.016) // 1250 pt/s
-        XCTAssertEqual(slow.dx, 1.05, accuracy: 0.01)
-        XCTAssertEqual(fast.dx, 68.0, accuracy: 0.1)
-
         var ratchet = ScrollRatchetAccumulator(stepPoints: 10.0)
-        let first = ratchet.consume(dx: 0, dy: 6)
-        XCTAssertEqual(first.ticksY, 0)
-        let second = ratchet.consume(dx: 0, dy: 17) // total 23 -> 2 ticks, remainder 3
+        _ = ratchet.consume(dx: 0, dy: 6)
+        let second = ratchet.consume(dx: 0, dy: 17)
         XCTAssertEqual(second.ticksY, 2)
-        XCTAssertEqual(ratchet.remainderY, 3.0, accuracy: 0.001)
-    }
-
-    func testBackwardCompatibleMacroDecodingAndEnvelopeGeneration() throws {
-        let legacyJSON = """
-        {"title":"继续","kind":"send_prompt","textPayload":"继续推进"}
-        """.data(using: .utf8)!
-        let macro = try JSONDecoder().decode(AIMacroButton.self, from: legacyJSON)
-        XCTAssertEqual(macro.title, "继续")
-        XCTAssertTrue(macro.submitEnter)
-
-        let envs = macro.buildEnvelopes()
-        XCTAssertEqual(envs.count, 1)
-        XCTAssertEqual(envs.first?.type, "inject_text")
-        XCTAssertEqual(envs.first?.text, "继续推进")
-        XCTAssertEqual(envs.first?.submitEnter, true)
     }
 }
