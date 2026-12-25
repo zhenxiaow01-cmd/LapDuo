@@ -6,7 +6,7 @@ struct LapDuoApp: App {
     @StateObject private var settings = LapDuoSettingsStore()
     @StateObject private var session = RemoteSessionClient()
 
-    var body: some View {
+    var body: some Scene {
         WindowGroup {
             LapDuoRootView(session: session, settings: settings)
                 .preferredColorScheme(.dark)

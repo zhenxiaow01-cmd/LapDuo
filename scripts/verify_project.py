@@ -173,6 +173,10 @@ def verify_swift_sources() -> None:
         check(not bad_ternary_re.search(raw), f"Unsafe ternary HierarchicalShapeStyle (.primary/.secondary) in {rel}")
         warn("TODO" not in raw and "FIXME" not in raw, f"Placeholder marker in {rel}")
 
+    # Guarantee @main App entry conforms to Scene (`var body: some Scene`)
+    app_entry = (ROOT / "App/Root/LapDuoApp.swift").read_text(encoding="utf-8")
+    check("var body: some Scene" in app_entry, "LapDuoApp.swift must declare `var body: some Scene`")
+
     # Guarantee UpperScreenStageView is 100% unobstructed (zero floating buttons / toolbars)
     upper_src = (ROOT / "App/Stage/UpperScreenStageView.swift").read_text(encoding="utf-8")
     upper_clean = strip_swift_strings_and_comments(upper_src)
