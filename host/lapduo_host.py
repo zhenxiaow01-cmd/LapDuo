@@ -576,16 +576,18 @@ class LapDuoHostServer:
                             max_w, qual, target_fps = rs.flow.recommended_params(
                                 int(rs.stream_cfg["fps"]), int(rs.stream_cfg["quality"])
                             )
-                            seq += 1
+                            next_seq = seq + 1
                             if rs.use_ldf2:
-                                blob = await loop.run_in_executor(None, rs.encoder.encode_next, max_w, qual, seq)
+                                blob = await loop.run_in_executor(None, rs.encoder.encode_next, max_w, qual, next_seq)
                                 if blob is not None:
-                                    rs.flow.mark_sent(seq)
+                                    seq = next_seq
+                                    rs.flow.mark_sent(seq, track_ack=(len(blob) > 24))
                                     await rs.send_fn(blob)
                             else:
-                                blob, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, seq)
+                                blob, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, next_seq)
                                 now = time.monotonic()
                                 if digest != last_digest or (now - last_sent) >= 0.8:
+                                    seq = next_seq
                                     last_digest = digest
                                     last_sent = now
                                     rs.flow.mark_sent(seq)
@@ -864,16 +866,18 @@ class LapDuoHostServer:
                 t0 = time.perf_counter()
                 max_w, qual, target_fps = flow.recommended_params(int(stream_cfg["fps"]), int(stream_cfg["quality"]))
                 try:
-                    seq += 1
+                    next_seq = seq + 1
                     if use_ldf2:
-                        frame_bytes = await loop.run_in_executor(None, ldf2_encoder.encode_next, max_w, qual, seq)
+                        frame_bytes = await loop.run_in_executor(None, ldf2_encoder.encode_next, max_w, qual, next_seq)
                         if frame_bytes is not None:
-                            flow.mark_sent(seq)
+                            seq = next_seq
+                            flow.mark_sent(seq, track_ack=(len(frame_bytes) > 24))
                             await send_binary(frame_bytes)
                     else:
-                        frame_bytes, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, seq)
+                        frame_bytes, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, next_seq)
                         now = time.monotonic()
                         if digest != last_digest or (now - last_forced_ts) >= 0.35:
+                            seq = next_seq
                             last_digest = digest
                             last_forced_ts = now
                             flow.mark_sent(seq)

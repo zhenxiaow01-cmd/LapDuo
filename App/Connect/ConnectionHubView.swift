@@ -1,9 +1,10 @@
 import LapDuoCore
 import SwiftUI
 
-/// Sunlogin-inspired 9-Digit Device ID (`本机识别码`) & Zero-Code Unattended Connection Hub:
-/// - Enter a 9-digit `识别码` (`XXX XXX XXX`) + optional permanent password (`可为空 / 绑定后永久免输`) to connect from anywhere on 5G or Wi-Fi.
-/// - One-tap saved device cards (like Sunlogin's saved device tiles) reconnect instantly using the persistent `trustedDeviceToken` without ever prompting for a verification code again.
+/// Flagship Industrial-Titanium Connection Hub for 折本 LapDuo:
+/// - Clean hardware-inspired typography & ambient dark-anodized glass cards.
+/// - Single-line prominent 9-digit Device ID (`554 310 076`) that never wraps on narrow cover or split screens.
+/// - 1-tap zero-code reconnect cards, unified 9-digit pairing bar, compact sandbox preview, and non-clipped tactile settings.
 struct ConnectionHubView: View {
     @ObservedObject var session: RemoteSessionClient
     @ObservedObject var settings: LapDuoSettingsStore
@@ -14,54 +15,36 @@ struct ConnectionHubView: View {
     @State private var permanentPasswordInput: String = ""
     @State private var showQRScanner = false
     @State private var showAdvancedDirectIP = false
-
     @State private var directHostInput: String = ""
     @State private var directPortInput: String = "9480"
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                heroHeader
+        ZStack {
+            ambientStudioBackdrop
 
-                if case .failed(let message) = session.state {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(LapDuoTheme.crimson)
-                        Text(message)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(LapDuoTheme.textPrimary)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    heroHeader
+
+                    if case .failed(let message) = session.state {
+                        errorBanner(message: message)
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(LapDuoTheme.crimson.opacity(0.16))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(LapDuoTheme.crimson.opacity(0.45), lineWidth: 1)
-                            )
-                    )
+
+                    if !settings.savedHosts.isEmpty {
+                        savedDevicesSection
+                    }
+
+                    nineDigitConnectCard
+
+                    sandboxInlineBar
+
+                    preferencesCard
                 }
-
-                // 1. Saved Bound Devices (1-Tap Zero-Code Anytime/Anywhere Access!)
-                if !settings.savedHosts.isEmpty {
-                    savedDevicesGridCard
-                }
-
-                // 2. Primary Sunlogin-Style 9-Digit Device ID Bar (`识别码 + 长期密码（可为空）`)
-                nineDigitConnectCard
-
-                // 3. Offline Half-Fold Sandbox Card
-                sandboxPreviewCard
-
-                // 4. Tactile & Foldable Preferences + Optional Direct IP Disclosure
-                tactileAndAdvancedCard
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 52)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 32)
         }
-        .background(LapDuoTheme.canvasBg.ignoresSafeArea())
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { payload in
                 if payload.hasNineDigitID {
@@ -74,224 +57,382 @@ struct ConnectionHubView: View {
         }
     }
 
+    // MARK: - Ambient Titanium Backdrop
+
+    private var ambientStudioBackdrop: some View {
+        ZStack(alignment: .topTrailing) {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.042, green: 0.046, blue: 0.058),
+                    Color(red: 0.026, green: 0.029, blue: 0.037)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [LapDuoTheme.amber.opacity(0.16), Color.clear],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 210
+                    )
+                )
+                .frame(width: 360, height: 360)
+                .offset(x: 110, y: -120)
+                .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: - Minimal Precision Brand Header
+
     private var heroHeader: some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [LapDuoTheme.surfaceElevated, LapDuoTheme.surface],
+                            colors: [
+                                Color(red: 0.16, green: 0.17, blue: 0.21),
+                                Color(red: 0.09, green: 0.10, blue: 0.13)
+                            ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 52, height: 52)
+                    .frame(width: 46, height: 46)
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(LapDuoTheme.amber.opacity(0.55), lineWidth: 1.2)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [LapDuoTheme.amber.opacity(0.75), Color.white.opacity(0.08)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.1
+                            )
                     )
+                    .shadow(color: LapDuoTheme.amber.opacity(0.22), radius: 10, x: 0, y: 4)
 
-                Image(systemName: "laptopcomputer.and.iphone")
-                    .font(.system(size: 23, weight: .semibold))
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(LapDuoTheme.amber)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("折本 LapDuo")
-                        .font(.system(size: 21, weight: .bold))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("折本")
+                        .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(LapDuoTheme.textPrimary)
 
-                    Text(postureBadgeTitle)
+                    Text("LAPDUO")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(LapDuoTheme.amber))
+                        .tracking(1.6)
+                        .foregroundStyle(LapDuoTheme.amber.opacity(0.9))
                 }
 
-                Text("9 位识别码随时随地无人值守远控 · 绑定一次永久免验证码 · 上屏零遮挡 + 下屏机械触控座")
-                    .font(.system(size: 12))
+                Text("掌上折叠远程工作站")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LapDuoTheme.textSecondary)
             }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(LapDuoTheme.amber)
+                    .frame(width: 6, height: 6)
+                Text(postureBadgeTitle)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(LapDuoTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(Color.white.opacity(0.06))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                    )
+            )
         }
+        .padding(.bottom, 2)
     }
 
-    // MARK: - Sunlogin-Style Saved Device Tiles (1-Tap Zero-Code Connect)
+    private func errorBanner(message: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(LapDuoTheme.crimson)
+            Text(message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(LapDuoTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(LapDuoTheme.crimson.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(LapDuoTheme.crimson.opacity(0.40), lineWidth: 1)
+                )
+        )
+    }
 
-    private var savedDevicesGridCard: some View {
+    // MARK: - Hero Saved Devices (Single-Line Tabular ID + Metallic Hardware Card)
+
+    private var savedDevicesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("我的常驻电脑（点卡片一键免密远控）", systemImage: "desktopcomputer")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
+                Text("我的电脑")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(LapDuoTheme.textSecondary)
+
                 Spacer()
-                Text("5G / Wi-Fi 自动穿透")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LapDuoTheme.emerald)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(LapDuoTheme.emerald)
+                        .frame(width: 6, height: 6)
+                    Text("Wi-Fi / 5G 自动穿透")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.emerald)
+                }
             }
+            .padding(.horizontal, 2)
 
             ForEach(settings.savedHosts) { item in
-                HStack(spacing: 12) {
-                    Button {
-                        TapticEngineManager.shared.aiMacroFire()
-                        session.connect(
-                            payload: item,
-                            preferTailscale: false,
-                            fps: settings.streamFPS,
-                            quality: settings.streamQuality
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color(red: 0.24, green: 0.29, blue: 0.85),
-                                                Color(red: 0.42, green: 0.24, blue: 0.78)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .frame(width: 46, height: 46)
-
-                                Image(systemName: "bolt.laptopcomputer")
-                                    .font(.system(size: 19, weight: .semibold))
-                                    .foregroundStyle(Color.white)
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(item.formattedDeviceCode)
-                                        .font(.system(size: 17, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(LapDuoTheme.textPrimary)
-
-                                    Text(item.isTrustedBound ? "永久免密" : "无人值守")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(Color.black)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(item.isTrustedBound ? LapDuoTheme.emerald : LapDuoTheme.amber))
-                                }
-
-                                Text(item.hostName)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(LapDuoTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer()
-
-                            HStack(spacing: 4) {
-                                Text("远控")
-                                    .font(.system(size: 13, weight: .bold))
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .bold))
-                            }
-                            .foregroundStyle(Color.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(LapDuoTheme.amber))
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        settings.removeHost(item)
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13))
-                            .foregroundStyle(LapDuoTheme.textMuted)
-                            .padding(8)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(LapDuoTheme.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .strokeBorder(LapDuoTheme.amber.opacity(0.28), lineWidth: 1)
-                        )
-                )
+                savedHostHardwareCard(item)
             }
         }
     }
 
-    // MARK: - Sunlogin-Style 9-Digit Device ID Bar
-
-    private var nineDigitConnectCard: some View {
+    private func savedHostHardwareCard(_ item: HostPairingPayload) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("远程控制电脑（输 9 位识别码随时随地连）", systemImage: "number.square.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
+            // Top metadata row: host name + trusted badge + subtle delete
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .frame(width: 30, height: 30)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                        )
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.amber)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.hostName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.textPrimary)
+                        .lineLimit(1)
+                }
+
+                Text(item.isTrustedBound ? "免密" : "常驻")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(item.isTrustedBound ? LapDuoTheme.emerald : LapDuoTheme.amber)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule()
+                            .fill(item.isTrustedBound ? LapDuoTheme.emerald.opacity(0.14) : LapDuoTheme.amber.opacity(0.14))
+                    )
+
                 Spacer()
+
                 Button {
-                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
-                    showQRScanner = true
+                    settings.removeHost(item)
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "qrcode.viewfinder")
-                        Text("扫码秒绑")
-                    }
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(LapDuoTheme.amber))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.textMuted)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.white.opacity(0.04)))
                 }
                 .buttonStyle(.plain)
             }
 
-            // Sunlogin unified dual-slot bar: [ 请输入伙伴 9 位识别码 | 长期密码（可为空） ]
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "display")
-                            .font(.system(size: 13))
-                            .foregroundStyle(LapDuoTheme.amber)
-                        TextField("输入 9 位识别码（如 518 392 746）", text: $deviceIDInput)
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundStyle(LapDuoTheme.textPrimary)
-                            .keyboardType(.numberPad)
-                            .onChange(of: deviceIDInput) { _, newValue in
-                                let formatted = DeviceIDHelper.formatDisplay(newValue)
-                                if formatted != newValue {
-                                    deviceIDInput = formatted
-                                }
-                            }
+            // Center hero row: Unwrapped full-width 9-digit code + bold amber Launch pill
+            HStack(alignment: .center, spacing: 10) {
+                Text(item.formattedDeviceCode)
+                    .font(.system(size: 26, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .tracking(1.2)
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    TapticEngineManager.shared.aiMacroFire()
+                    session.connect(
+                        payload: item,
+                        preferTailscale: false,
+                        fps: settings.streamFPS,
+                        quality: settings.streamQuality
+                    )
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("连接")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11.5, weight: .bold))
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
+                    .foregroundStyle(Color.black)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(LapDuoTheme.canvasBg)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 1.0, green: 0.60, blue: 0.12), LapDuoTheme.amber],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    )
+                    .shadow(color: LapDuoTheme.amber.opacity(0.28), radius: 8, x: 0, y: 3)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Bottom micro-telemetry hairline
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.horizontal.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(LapDuoTheme.textMuted)
+                Text("局域网 120Hz 硬件流 · 跨网 LDF2 增量传输")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(LapDuoTheme.textMuted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.125, green: 0.135, blue: 0.162),
+                            Color(red: 0.082, green: 0.088, blue: 0.106)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    LapDuoTheme.amber.opacity(0.42),
+                                    Color.white.opacity(0.10),
+                                    Color.white.opacity(0.04)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 16, x: 0, y: 8)
+        )
+    }
+
+    // MARK: - Unified 9-Digit Connect Card
+
+    private var nineDigitConnectCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("连接新电脑")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(LapDuoTheme.textPrimary)
+
+                Spacer()
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                    showQRScanner = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("扫码配对")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(LapDuoTheme.amber)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(LapDuoTheme.amber.opacity(0.13))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(
-                                        DeviceIDHelper.isValidNineDigitID(deviceIDInput) ? LapDuoTheme.amber.opacity(0.75) : LapDuoTheme.borderSubtle,
-                                        lineWidth: 1
-                                    )
+                                Capsule()
+                                    .strokeBorder(LapDuoTheme.amber.opacity(0.35), lineWidth: 0.8)
                             )
                     )
                 }
+                .buttonStyle(.plain)
+            }
+
+            VStack(spacing: 9) {
+                HStack(spacing: 9) {
+                    Image(systemName: "number")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(LapDuoTheme.amber)
+
+                    TextField("输入 9 位识别码（如 554 310 076）", text: $deviceIDInput)
+                        .font(.system(size: 17, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(LapDuoTheme.textPrimary)
+                        .keyboardType(.numberPad)
+                        .onChange(of: deviceIDInput) { _, newValue in
+                            let formatted = DeviceIDHelper.formatDisplay(newValue)
+                            if formatted != newValue {
+                                deviceIDInput = formatted
+                            }
+                        }
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(red: 0.045, green: 0.050, blue: 0.062))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    DeviceIDHelper.isValidNineDigitID(deviceIDInput) ? LapDuoTheme.amber.opacity(0.8) : Color.white.opacity(0.09),
+                                    lineWidth: 1
+                                )
+                        )
+                )
 
                 HStack(spacing: 8) {
-                    TextField("访问密码（可为空 · 绑定后永久免输）", text: $permanentPasswordInput)
+                    TextField("访问密码（免密可留空）", text: $permanentPasswordInput)
                         .font(.system(size: 13.5, design: .monospaced))
                         .foregroundStyle(LapDuoTheme.textPrimary)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .frame(height: 40)
+                        .padding(.horizontal, 13)
+                        .frame(height: 42)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(LapDuoTheme.canvasBg)
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color(red: 0.045, green: 0.050, blue: 0.062))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.8)
+                                )
                         )
 
                     Button {
@@ -302,17 +443,18 @@ struct ConnectionHubView: View {
                                 ProgressView()
                                     .tint(Color.black)
                             } else {
-                                Image(systemName: "arrow.right.circle.fill")
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 13, weight: .bold))
                             }
-                            Text("连接")
-                                .font(.system(size: 14.5, weight: .bold))
+                            Text("远控")
+                                .font(.system(size: 14, weight: .bold))
                         }
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, 20)
-                        .frame(height: 40)
+                        .foregroundStyle(DeviceIDHelper.isValidNineDigitID(deviceIDInput) ? Color.black : LapDuoTheme.textSecondary)
+                        .padding(.horizontal, 18)
+                        .frame(height: 42)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(DeviceIDHelper.isValidNineDigitID(deviceIDInput) ? LapDuoTheme.amber : LapDuoTheme.textMuted)
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(DeviceIDHelper.isValidNineDigitID(deviceIDInput) ? LapDuoTheme.amber : Color.white.opacity(0.08))
                         )
                     }
                     .buttonStyle(.plain)
@@ -321,139 +463,158 @@ struct ConnectionHubView: View {
             }
 
             if case .connecting(let stepInfo) = session.state {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     ProgressView()
-                        .scaleEffect(0.8)
+                        .scaleEffect(0.78)
                         .tint(LapDuoTheme.amber)
                     Text(stepInfo)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LapDuoTheme.amber)
+                        .lineLimit(1)
                 }
-            } else {
-                Text("提示：电脑端识别码永久固定不变；首次连接成功后自动保存为上方「常驻电脑」，以后在外用 5G 点一下卡片即可免验证码直连。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LapDuoTheme.textSecondary)
+                .padding(.top, 2)
             }
         }
-        .padding(15)
+        .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LapDuoTheme.surface)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LapDuoTheme.surface.opacity(0.88))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LapDuoTheme.borderSubtle, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
                 )
         )
     }
 
-    private var sandboxPreviewCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("免配对 · 立即体验半折叠笔记本形态")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
-                Text("一键开启本地交互沙盒，体验上屏 100% 零遮挡画面 + 下屏 Taptic 触控板、键盘与 AI 快捷宏。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LapDuoTheme.textSecondary)
+    // MARK: - Compact Inline Sandbox Bar
+
+    private var sandboxInlineBar: some View {
+        Button {
+            TapticEngineManager.shared.aiMacroFire()
+            session.startInteractiveSandbox()
+        } label: {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(LapDuoTheme.cyan.opacity(0.14))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.cyan)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("离线交互沙盒")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.textPrimary)
+                    Text("无需电脑 · 预览半折叠桌面与 C 面触控座")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LapDuoTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LapDuoTheme.cyan)
             }
-            Spacer()
-            Button {
-                TapticEngineManager.shared.aiMacroFire()
-                session.startInteractiveSandbox()
-            } label: {
-                Text("开启沙盒")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(LapDuoTheme.cyan)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LapDuoTheme.surface.opacity(0.68))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(LapDuoTheme.cyan.opacity(0.24), lineWidth: 0.9)
                     )
-            }
-            .buttonStyle(.plain)
+            )
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(LapDuoTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(LapDuoTheme.cyan.opacity(0.35), lineWidth: 1)
-                )
-        )
+        .buttonStyle(.plain)
     }
 
-    private var tactileAndAdvancedCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("机械震感与折叠屏调校")
-                .font(.system(size: 13, weight: .bold))
+    // MARK: - Refined Preferences Card
+
+    private var preferencesCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("手感与折叠偏好")
+                .font(.system(size: 12.5, weight: .bold))
+                .tracking(0.5)
                 .foregroundStyle(LapDuoTheme.textSecondary)
 
-            HStack {
-                Text("Taptic 轴体手感")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Taptic 轴体震感")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(LapDuoTheme.textPrimary)
-                Spacer()
-                ForEach(HapticIntensityProfile.allCases, id: \.self) { p in
-                    let active = settings.hapticProfile == p
-                    Button {
-                        settings.hapticProfile = p
-                        TapticEngineManager.shared.trackpadPressDown()
-                    } label: {
-                        Text(p.title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(active ? Color.black : LapDuoTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule().fill(active ? LapDuoTheme.amber : LapDuoTheme.canvasBg)
-                            )
+
+                HStack(spacing: 6) {
+                    ForEach(HapticIntensityProfile.allCases, id: \.self) { p in
+                        let active = settings.hapticProfile == p
+                        Button {
+                            settings.hapticProfile = p
+                            TapticEngineManager.shared.trackpadPressDown()
+                        } label: {
+                            Text(p.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(active ? Color.black : LapDuoTheme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(active ? LapDuoTheme.amber : Color.white.opacity(0.05))
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
-            HStack {
-                Text(String(format: "触控板指针速度 %.2fx", settings.trackpadSensitivity))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("触控板指针速度")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LapDuoTheme.textPrimary)
+                    Spacer()
+                    Text(String(format: "%.2fx", settings.trackpadSensitivity))
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(LapDuoTheme.amber)
+                }
                 Slider(value: $settings.trackpadSensitivity, in: 0.5...2.4, step: 0.05)
                     .tint(LapDuoTheme.amber)
             }
 
             Toggle(isOn: $settings.forceLaptopSplit) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("平铺 180° 时依然保持『上屏画面 + 下屏操控座』")
-                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("180° 展开仍保持上下分屏")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(LapDuoTheme.textPrimary)
-                    Text("开启后无论半折立在桌面还是完全展平，上屏均保持 100% 无遮挡纯净画面")
+                    Text("上屏纯净显示 · 下屏笔记本键鼠座")
                         .font(.system(size: 11))
                         .foregroundStyle(LapDuoTheme.textSecondary)
                 }
             }
             .tint(LapDuoTheme.amber)
 
-            Divider().overlay(LapDuoTheme.borderSubtle)
+            Divider().overlay(Color.white.opacity(0.08))
 
-            DisclosureGroup("高级：通过 IP / 域名手动直连", isExpanded: $showAdvancedDirectIP) {
+            DisclosureGroup("高级：手动 IP / 隧道直连", isExpanded: $showAdvancedDirectIP) {
                 HStack(spacing: 8) {
-                    TextField("IP 或 wss:// 隧道地址", text: $directHostInput)
+                    TextField("IP 或 wss:// 地址", text: $directHostInput)
                         .font(.system(size: 12.5, design: .monospaced))
                         .foregroundStyle(LapDuoTheme.textPrimary)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(.horizontal, 10)
                         .frame(height: 36)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(LapDuoTheme.canvasBg))
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.045, green: 0.050, blue: 0.062)))
 
                     TextField("9480", text: $directPortInput)
                         .font(.system(size: 12.5, design: .monospaced))
                         .foregroundStyle(LapDuoTheme.textPrimary)
                         .keyboardType(.numberPad)
                         .padding(.horizontal, 8)
-                        .frame(width: 68, height: 36)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(LapDuoTheme.canvasBg))
+                        .frame(width: 66, height: 36)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.045, green: 0.050, blue: 0.062)))
 
                     Button {
                         let host = directHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -482,19 +643,19 @@ struct ConnectionHubView: View {
             .foregroundStyle(LapDuoTheme.textSecondary)
             .tint(LapDuoTheme.amber)
         }
-        .padding(15)
+        .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LapDuoTheme.surface)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LapDuoTheme.surface.opacity(0.76))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LapDuoTheme.borderSubtle, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
                 )
         )
     }
 
     private var postureBadgeTitle: String {
-        if let deg = hingeDegrees {
+        if let deg = hingeDegrees, deg > 1.0 {
             return "\(postureLabel) \(Int(deg.rounded()))°"
         }
         return postureLabel
@@ -502,10 +663,10 @@ struct ConnectionHubView: View {
 
     private var postureLabel: String {
         switch posture {
-        case .laptopHalfFold: return "半折叠本态"
-        case .bookDualPane: return "书本双屏态"
-        case .expandedFlat: return "展开全屏态"
-        case .coverCompact: return "外屏快控态"
+        case .laptopHalfFold: return "折叠本态"
+        case .bookDualPane: return "双屏态"
+        case .expandedFlat: return "全开态"
+        case .coverCompact: return "外屏态"
         }
     }
 
@@ -513,7 +674,6 @@ struct ConnectionHubView: View {
         let clean = DeviceIDHelper.normalize(deviceIDInput)
         guard clean.count == 9 else { return }
 
-        // Reuse any existing trustedDeviceToken if user already bound this 9-digit ID before!
         let existing = settings.savedHosts.first { DeviceIDHelper.normalize($0.deviceCode) == clean }
         let payload = HostPairingPayload(
             hostName: existing?.hostName ?? "远程电脑 \(DeviceIDHelper.formatDisplay(clean))",

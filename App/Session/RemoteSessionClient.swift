@@ -66,6 +66,7 @@ final class RemoteSessionClient: ObservableObject {
     private var pendingDX: Double = 0
     private var pendingDY: Double = 0
     private var pointerFlushScheduled = false
+    private var lastLocalPointerInputAt: TimeInterval = 0
 
     private var isSandboxMode = false
     private var sandboxActiveApp = "Antigravity — D:\\LapDuo"
@@ -413,7 +414,13 @@ final class RemoteSessionClient: ObservableObject {
 
     // MARK: - Input Dispatch
 
+    private var isLocalPointerAuthoritative: Bool {
+        let grace = max(0.85, min(2.2, Double(latencyMs) * 0.003))
+        return (CACurrentMediaTime() - lastLocalPointerInputAt) < grace
+    }
+
     func sendPointerDelta(dx: Double, dy: Double) {
+        lastLocalPointerInputAt = CACurrentMediaTime()
         let nextX = min(1.0, max(0.0, cursorNormalized.x + CGFloat(dx) / max(320.0, remoteScreenSize.width)))
         let nextY = min(1.0, max(0.0, cursorNormalized.y + CGFloat(dy) / max(240.0, remoteScreenSize.height)))
         cursorNormalized = CGPoint(x: nextX, y: nextY)
@@ -427,7 +434,7 @@ final class RemoteSessionClient: ObservableObject {
         pendingDY += dy
         guard !pointerFlushScheduled else { return }
         pointerFlushScheduled = true
-        let coalesceNs: UInt64 = (relayTransport != nil) ? 38_000_000 : 10_000_000
+        let coalesceNs: UInt64 = (relayTransport != nil) ? 24_000_000 : 8_000_000
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: coalesceNs)
             guard let self else { return }
@@ -443,6 +450,7 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     func sendDirectTouch(nx: Double, ny: Double, button: RemoteMouseButton = .left, action: RemoteButtonAction = .click) {
+        lastLocalPointerInputAt = CACurrentMediaTime()
         let clampedX = min(1.0, max(0.0, nx))
         let clampedY = min(1.0, max(0.0, ny))
         cursorNormalized = CGPoint(x: clampedX, y: clampedY)
@@ -651,10 +659,10 @@ final class RemoteSessionClient: ObservableObject {
                 return (patch, cg)
             }
             Task { @MainActor in
-                if tileFrame.sequence > 0 {
+                if tileFrame.sequence > 0 && !tileFrame.tiles.isEmpty {
                     self.send(.frameAck(seq: tileFrame.sequence))
                 }
-                if tileFrame.cursorVisible {
+                if tileFrame.cursorVisible && !self.isLocalPointerAuthoritative {
                     self.cursorNormalized = CGPoint(x: tileFrame.cursorNormalizedX, y: tileFrame.cursorNormalizedY)
                 }
                 if !self.isHEVCPlaying {
@@ -692,7 +700,7 @@ final class RemoteSessionClient: ObservableObject {
                 }
                 self.recordFrameArrival()
             }
-            if parsed.cursorVisible {
+            if parsed.cursorVisible && !self.isLocalPointerAuthoritative {
                 self.cursorNormalized = CGPoint(x: parsed.cursorNormalizedX, y: parsed.cursorNormalizedY)
             }
         }

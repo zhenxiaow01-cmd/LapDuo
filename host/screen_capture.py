@@ -393,7 +393,9 @@ class LDF2TileEncoder:
         cursor_moved = (cx_u16, cy_u16) != self._last_cursor
 
         if dirty_cells == 0:
-            if cursor_moved or (now - self._last_sent_ts) >= 0.75:
+            # On relay links, avoid flooding 24-byte cursor-only packets (client renders local pointer smoothly)
+            heartbeat_interval = 0.65 if self.allow_refinement else 1.8
+            if (self.allow_refinement and cursor_moved) or (now - self._last_sent_ts) >= heartbeat_interval:
                 self._last_cursor = (cx_u16, cy_u16)
                 self._last_sent_ts = now
                 return self._pack_ldf2(
@@ -408,11 +410,12 @@ class LDF2TileEncoder:
         self._last_change_ts = now
         self._last_sent_ts = now
         self._last_quality = jpeg_quality
-        self._needs_refinement = jpeg_quality < 66
+        self._needs_refinement = jpeg_quality < 68
 
         # If > 58% of screen changed, emit a clean single keyframe
         if (dirty_cells / max(1, total_cells)) > 0.58:
-            jpeg = _encode_jpeg_bgr(scaled, max(32, jpeg_quality - 4))
+            kf_q = max(52, min(74, jpeg_quality))
+            jpeg = _encode_jpeg_bgr(scaled, kf_q)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
                 flags=FLAG_CURSOR_VISIBLE | FLAG_IS_KEYFRAME,
@@ -420,10 +423,12 @@ class LDF2TileEncoder:
             )
 
         rects = _merge_dirty_grid(dirty_mask, self.tile_size, frame_w, frame_h)
+        # Dirty tiles are tiny (2-10 KB): boost quality (+14, floor 68) so text stays razor-sharp!
+        tile_q = min(82, max(68, jpeg_quality + 14))
         encoded_tiles: list[tuple[int, int, int, int, bytes]] = []
         for x, y, w, h in rects:
             crop = scaled[y : y + h, x : x + w]
-            encoded_tiles.append((x, y, w, h, _encode_jpeg_bgr(crop, jpeg_quality)))
+            encoded_tiles.append((x, y, w, h, _encode_jpeg_bgr(crop, tile_q)))
 
         return self._pack_ldf2(
             screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
@@ -466,56 +471,58 @@ class LDF2TileEncoder:
 
 
 class AdaptiveFlowController:
-    """Sliding-window `frame_ack` congestion control + EWMA RTT adaptive bitrate/resolution."""
+    """Sliding-window `frame_ack` congestion control + EWMA RTT adaptive bitrate/resolution.
+    Tracks ONLY genuinely sent unacked frames in `_unacked` (immune to skipped idle seq gaps!)."""
 
-    def __init__(self, supports_ack: bool = False, is_relay: bool = False, max_in_flight: int = 2) -> None:
+    def __init__(self, supports_ack: bool = False, is_relay: bool = False, max_in_flight: int = 3) -> None:
         self.supports_ack = supports_ack
         self.is_relay = is_relay
         self.max_in_flight = max(1, max_in_flight)
         self.last_sent_seq: int = 0
         self.last_acked_seq: int = 0
-        self.ewma_rtt_ms: float = 280.0 if is_relay else 45.0
-        self._sent_times: dict[int, float] = {}
+        self.ewma_rtt_ms: float = 220.0 if is_relay else 45.0
+        self._unacked: dict[int, float] = {}
         self._last_send_ts: float = 0.0
-        self._locked_width: int = 960 if is_relay else 1440
+        # Keep crisp readable desktop width even on 4G relay (never crush down to blurry 864px!)
+        self._locked_width: int = 1200 if is_relay else 1440
         self._last_width_change_ts: float = 0.0
         self.quality_preset: str = "auto"  # "auto" | "smooth" | "hd"
 
     @property
     def in_flight(self) -> int:
-        return max(0, self.last_sent_seq - self.last_acked_seq)
+        return len(self._unacked)
 
     def can_send(self, now: Optional[float] = None) -> bool:
         if not self.supports_ack:
             return True
         t = time.monotonic() if now is None else now
-        if self.in_flight < self.max_in_flight:
-            return True
-        # Self-healing timeout if an ACK packet was lost on an unstable link
-        if (t - self._last_send_ts) >= 1.2:
-            self.ewma_rtt_ms = min(900.0, self.ewma_rtt_ms * 1.25 + 40.0)
-            self.last_acked_seq = max(self.last_acked_seq, self.last_sent_seq - 1)
-            return True
-        return False
+        # Expire stale unacked entries older than 1.4s without deadlocking or falsely punishing RTT
+        stale_cutoff = t - 1.4
+        for k in [seq for seq, ts in self._unacked.items() if ts < stale_cutoff]:
+            self._unacked.pop(k, None)
+        return len(self._unacked) < self.max_in_flight
 
-    def mark_sent(self, seq: int, now: Optional[float] = None) -> None:
+    def mark_sent(self, seq: int, now: Optional[float] = None, track_ack: bool = True) -> None:
         t = time.monotonic() if now is None else now
         self.last_sent_seq = seq
         self._last_send_ts = t
-        self._sent_times[seq] = t
-        if len(self._sent_times) > 32:
-            cutoff = seq - 24
-            for k in list(self._sent_times.keys()):
-                if k < cutoff:
-                    self._sent_times.pop(k, None)
+        if track_ack:
+            self._unacked[seq] = t
+            if len(self._unacked) > 24:
+                oldest = sorted(self._unacked.keys())[:-12]
+                for k in oldest:
+                    self._unacked.pop(k, None)
 
     def on_ack(self, seq: int, now: Optional[float] = None) -> None:
         t = time.monotonic() if now is None else now
         if seq > self.last_acked_seq:
             self.last_acked_seq = seq
-        sent_at = self._sent_times.pop(seq, None)
+        sent_at = self._unacked.pop(seq, None)
+        # Cumulative ACK: prune any older unacked frame seqs <= seq
+        for k in [s for s in self._unacked.keys() if s <= seq]:
+            self._unacked.pop(k, None)
         if sent_at is not None:
-            sample_ms = max(2.0, min(2500.0, (t - sent_at) * 1000.0))
+            sample_ms = max(2.0, min(1800.0, (t - sent_at) * 1000.0))
             self.ewma_rtt_ms = self.ewma_rtt_ms * 0.72 + sample_ms * 0.28
 
     def _stabilize_width(self, desired_width: int) -> int:
@@ -531,25 +538,25 @@ class AdaptiveFlowController:
         rtt = self.ewma_rtt_ms
 
         if self.quality_preset == "hd":
-            w = 1440 if rtt < 140 else 1280
-            return (self._stabilize_width(w), min(82, max(68, requested_quality)), min(28, max(16, requested_fps)))
+            w = 1440 if rtt < 160 else 1280
+            return (self._stabilize_width(w), min(84, max(70, requested_quality)), min(28, max(16, requested_fps)))
 
         if self.quality_preset == "smooth":
-            w = 1152 if rtt < 140 else 960
-            return (self._stabilize_width(w), 46 if rtt < 140 else 38, min(32, max(20, requested_fps)))
+            w = 1200 if rtt < 160 else 1120
+            return (self._stabilize_width(w), 56 if rtt < 160 else 50, min(32, max(18, requested_fps)))
 
-        # Auto AIMD profile with stable width hysteresis
+        # Auto AIMD profile: preserve sharp text (min 1152-1200px, q >= 54; dirty tiles auto-boost to q68-82!)
         if self.is_relay:
-            if rtt < 220:
-                return (self._stabilize_width(1024), 46, min(20, requested_fps))
-            if rtt < 450:
-                return (self._stabilize_width(960), 40, min(16, requested_fps))
-            return (self._stabilize_width(864), 34, min(12, requested_fps))
+            if rtt < 260:
+                return (self._stabilize_width(1280), 60, min(20, requested_fps))
+            if rtt < 500:
+                return (self._stabilize_width(1200), 56, min(16, requested_fps))
+            return (self._stabilize_width(1152), 54, min(14, requested_fps))
 
         if rtt < 60:
-            return (self._stabilize_width(1440), min(76, max(66, requested_quality)), min(35, max(24, requested_fps)))
+            return (self._stabilize_width(1440), min(78, max(68, requested_quality)), min(35, max(24, requested_fps)))
         if rtt < 160:
-            return (self._stabilize_width(1280), min(62, max(52, requested_quality)), min(26, requested_fps))
+            return (self._stabilize_width(1280), min(68, max(58, requested_quality)), min(26, requested_fps))
         if rtt < 350:
-            return (self._stabilize_width(1024), 46, min(18, requested_fps))
-        return (self._stabilize_width(900), 38, min(12, requested_fps))
+            return (self._stabilize_width(1200), 58, min(20, requested_fps))
+        return (self._stabilize_width(1152), 54, min(14, requested_fps))

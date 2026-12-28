@@ -169,7 +169,7 @@ class LapDuoDesktopHub(QMainWindow):
         self._pending_target: dict = {}
         self._formatting_id = False
 
-        self.setWindowTitle("折本 LapDuo 桌面远控端 v1.3.0")
+        self.setWindowTitle("折本 LapDuo 桌面远控端 v1.3.1")
         self.resize(680, 620)
         self.setMinimumSize(620, 540)
         self.setStyleSheet(HUB_QSS)
@@ -196,7 +196,7 @@ class LapDuoDesktopHub(QMainWindow):
         title_col.addWidget(s_lbl)
         hdr.addLayout(title_col)
         hdr.addStretch(1)
-        ver_badge = QLabel("v1.3.0")
+        ver_badge = QLabel("v1.3.1")
         ver_badge.setStyleSheet(
             "background: rgba(255,138,0,0.16); color: #FF8A00; border: 1px solid rgba(255,138,0,0.4);"
             "border-radius: 10px; padding: 3px 10px; font-weight: 700; font-size: 12px;"

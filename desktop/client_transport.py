@@ -753,7 +753,7 @@ class LapDuoDesktopTransport(QObject):
     def _handle_binary_frame(self, data: bytes) -> None:
         if len(data) >= 24 and data[:4] == LDF2_MAGIC:
             _, sw, sh, fw, fh, cx_u16, cy_u16, seq, flags, tile_count = struct.unpack(">4sHHHHHHIHH", data[:24])
-            if seq > 0:
+            if seq > 0 and tile_count > 0:
                 self._enqueue_nowait({"type": "frame_ack", "seq": seq})
             is_keyframe = (flags & 2) != 0
             cursor = 24

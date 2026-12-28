@@ -208,13 +208,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "1.3.0"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "1.3.1"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "1.3.0", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v1.3.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "1.3.1", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v1.3.1/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")
@@ -266,6 +266,10 @@ def verify_configs_and_protocol() -> None:
     check(not flow.can_send(), "AdaptiveFlowController must block when in_flight == 2")
     flow.on_ack(1)
     check(flow.can_send(), "AdaptiveFlowController must unblock once frame_ack arrives")
+    # Regression test: skipped idle seq numbers must NEVER falsely inflate in_flight
+    flow.on_ack(2)
+    flow.mark_sent(15)
+    check(flow.in_flight == 1 and flow.can_send(), "Skipped idle seq gap must not trigger false in_flight deadlock")
 
 
 def main() -> int:
