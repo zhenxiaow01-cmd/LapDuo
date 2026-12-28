@@ -9,10 +9,13 @@ output/
 *.ipa
 *.xcarchive
 
-# Python / OS / Local Host Identity
+# Python / OS / Local Host Identity / Desktop Packaging
 __pycache__/
 *.py[cod]
 host/host_config.json
 host/bin/
+desktop/build/
+dist/
+*.spec
 .DS_Store
 Thumbs.db

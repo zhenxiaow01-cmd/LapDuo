@@ -59,6 +59,9 @@ final class RemoteSessionClient: ObservableObject {
     private var pingTimer: Timer?
     private var fpsCounter: Int = 0
     private var lastFPSWindow: TimeInterval = CACurrentMediaTime()
+    private var tileCanvasContext: CGContext?
+    private var tileCanvasWidth: Int = 0
+    private var tileCanvasHeight: Int = 0
 
     private var pendingDX: Double = 0
     private var pendingDY: Double = 0
@@ -172,8 +175,8 @@ final class RemoteSessionClient: ObservableObject {
                 deviceToken: merged.trustedDeviceToken,
                 issueTrustToken: true,
                 deviceName: deviceName,
-                fps: 10,
-                quality: 52,
+                fps: 18,
+                quality: 54,
                 mode: upperMode
             ))
             startPingLoop()
@@ -363,6 +366,9 @@ final class RemoteSessionClient: ObservableObject {
         isDragLocked = false
         activeHEVCURL = nil
         isHEVCPlaying = false
+        tileCanvasContext = nil
+        tileCanvasWidth = 0
+        tileCanvasHeight = 0
 
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
@@ -639,11 +645,46 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     nonisolated private func handleBinaryFrame(_ data: Data) {
+        if let tileFrame = LapDuoTileFrame.decode(from: data) {
+            let decodedPatches: [(LapDuoTilePatch, CGImage)] = tileFrame.tiles.compactMap { patch in
+                guard let uiImg = UIImage(data: patch.jpegData), let cg = uiImg.cgImage else { return nil }
+                return (patch, cg)
+            }
+            Task { @MainActor in
+                if tileFrame.sequence > 0 {
+                    self.send(.frameAck(seq: tileFrame.sequence))
+                }
+                if tileFrame.cursorVisible {
+                    self.cursorNormalized = CGPoint(x: tileFrame.cursorNormalizedX, y: tileFrame.cursorNormalizedY)
+                }
+                if !self.isHEVCPlaying {
+                    if tileFrame.screenWidth > 0 && tileFrame.screenHeight > 0 {
+                        self.remoteScreenSize = CGSize(width: tileFrame.screenWidth, height: tileFrame.screenHeight)
+                    }
+                    if !decodedPatches.isEmpty {
+                        if let composited = self.compositeLDF2Frame(
+                            frameWidth: tileFrame.frameWidth,
+                            frameHeight: tileFrame.frameHeight,
+                            isKeyframe: tileFrame.isKeyframe,
+                            patches: decodedPatches
+                        ) {
+                            self.currentFrameImage = composited
+                        }
+                        self.recordFrameArrival()
+                    }
+                }
+            }
+            return
+        }
+
         guard let parsed = LapDuoBinaryFrame.decode(from: data),
               let image = UIImage(data: parsed.jpegData) else {
             return
         }
         Task { @MainActor in
+            if parsed.sequence > 0 {
+                self.send(.frameAck(seq: parsed.sequence))
+            }
             if !self.isHEVCPlaying {
                 self.currentFrameImage = image
                 if parsed.screenWidth > 0 && parsed.screenHeight > 0 {
@@ -655,6 +696,47 @@ final class RemoteSessionClient: ObservableObject {
                 self.cursorNormalized = CGPoint(x: parsed.cursorNormalizedX, y: parsed.cursorNormalizedY)
             }
         }
+    }
+
+    private func compositeLDF2Frame(
+        frameWidth: Int,
+        frameHeight: Int,
+        isKeyframe: Bool,
+        patches: [(LapDuoTilePatch, CGImage)]
+    ) -> UIImage? {
+        guard frameWidth > 0, frameHeight > 0 else { return nil }
+        if tileCanvasContext == nil || tileCanvasWidth != frameWidth || tileCanvasHeight != frameHeight {
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            guard let ctx = CGContext(
+                data: nil,
+                width: frameWidth,
+                height: frameHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: frameWidth * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else {
+                return nil
+            }
+            ctx.interpolationQuality = .medium
+            tileCanvasContext = ctx
+            tileCanvasWidth = frameWidth
+            tileCanvasHeight = frameHeight
+        }
+        guard let ctx = tileCanvasContext else { return nil }
+        if isKeyframe {
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight))
+        }
+        for (patch, cgImg) in patches {
+            // CoreGraphics origin is bottom-left; LDF2 coordinates are top-left
+            let flippedY = frameHeight - patch.y - patch.height
+            let drawRect = CGRect(x: patch.x, y: flippedY, width: patch.width, height: patch.height)
+            ctx.draw(cgImg, in: drawRect)
+        }
+        guard let cgOut = ctx.makeImage() else { return nil }
+        return UIImage(cgImage: cgOut)
     }
 
     private func handleServerJSON(_ text: String) {

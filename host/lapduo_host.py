@@ -30,9 +30,11 @@ if _HOST_DIR not in sys.path:
 
 from PIL import Image, ImageGrab
 
+from cloudflared_sidecar import CloudflaredTunnelManager
 from host_settings import HostSettings, format_device_id
-from mqtt_bridge import HostAnywhereBridge, start_cloudflared_quick_tunnel
+from mqtt_bridge import HostAnywhereBridge
 from qr_svg import render_qr_svg
+from screen_capture import AdaptiveFlowController, LDF2TileEncoder, encode_ldf1_frame
 from tailremote_sidecar import ensure_started_and_get_endpoints, redact_url_secret
 
 IS_WINDOWS = sys.platform == "win32"
@@ -94,10 +96,12 @@ if IS_WINDOWS:
 
     VK_MAP: dict[str, int] = {
         "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
-        "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "esc": 0x1B, "escape": 0x1B,
-        "space": 0x20, "pageup": 0x21, "pagedown": 0x22, "end": 0x23, "home": 0x24,
-        "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "delete": 0x2E,
-        "del": 0x2E, "win": 0x5B, ";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD,
+        "shift": 0x10, "ctrl": 0x11, "control": 0x11, "alt": 0x12, "pause": 0x13,
+        "capslock": 0x14, "esc": 0x1B, "escape": 0x1B, "space": 0x20,
+        "pageup": 0x21, "pagedown": 0x22, "end": 0x23, "home": 0x24,
+        "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "printscreen": 0x2C,
+        "insert": 0x2D, "delete": 0x2E, "del": 0x2E, "win": 0x5B, "meta": 0x5B,
+        "apps": 0x5D, ";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD,
         ".": 0xBE, "/": 0xBF, "`": 0xC0, "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
     }
     for _i in range(1, 13):
@@ -205,16 +209,17 @@ def _resolve_vk(key: str) -> tuple[int | None, bool]:
     return (None, False)
 
 
-def win32_key_event(key: str, modifiers: list[str]) -> None:
+def win32_key_event(key: str, modifiers: list[str], action: str = "tap") -> None:
     if not IS_WINDOWS or not key:
         return
     vk, needs_shift = _resolve_vk(key)
     if vk is None:
-        win32_inject_unicode_text(key, submit_enter=False)
+        if action != "up":
+            win32_inject_unicode_text(key, submit_enter=False)
         return
 
     mod_set = {m.lower() for m in (modifiers or [])}
-    if needs_shift:
+    if needs_shift and action == "tap":
         mod_set.add("shift")
     mod_vks = [VK_MAP[m] for m in ("ctrl", "alt", "shift", "win") if m in mod_set and m in VK_MAP]
 
@@ -223,7 +228,13 @@ def win32_key_event(key: str, modifiers: list[str]) -> None:
         i.u.ki = KEYBDINPUT(wVk=code, wScan=0, dwFlags=KEYEVENTF_KEYUP if up else 0, time=0, dwExtraInfo=0)
         return i
 
-    seq = [kb(m, False) for m in mod_vks] + [kb(vk, False), kb(vk, True)] + [kb(m, True) for m in reversed(mod_vks)]
+    act = (action or "tap").lower()
+    if act == "down":
+        seq = [kb(m, False) for m in mod_vks] + [kb(vk, False)]
+    elif act == "up":
+        seq = [kb(vk, True)] + [kb(m, True) for m in reversed(mod_vks)]
+    else:
+        seq = [kb(m, False) for m in mod_vks] + [kb(vk, False), kb(vk, True)] + [kb(m, True) for m in reversed(mod_vks)]
     win32_send_inputs(seq)
 
 
@@ -314,6 +325,24 @@ def win32_set_clipboard(text: str) -> None:
         pass
 
 
+def win32_get_clipboard() -> str:
+    if not IS_WINDOWS:
+        return ""
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+            creationflags=0x08000000,
+        )
+        return proc.stdout or ""
+    except Exception:
+        return ""
+
+
 def discover_host_ips() -> tuple[str, str | None]:
     lan_ip = "127.0.0.1"
     tailscale_ip: str | None = None
@@ -344,23 +373,7 @@ LDF1_MAGIC = b"LDF1"
 
 
 def capture_ldf1_frame_sync(max_width: int, jpeg_quality: int, seq: int) -> tuple[bytes, bytes]:
-    screen_w, screen_h, cursor_nx, cursor_ny = get_screen_and_cursor()
-    shot = ImageGrab.grab()
-    if shot.mode != "RGB":
-        shot = shot.convert("RGB")
-    if shot.width > max_width:
-        ratio = max_width / shot.width
-        shot = shot.resize((max_width, max(1, int(shot.height * ratio))), Image.Resampling.BILINEAR)
-
-    buf = io.BytesIO()
-    shot.save(buf, format="JPEG", quality=max(25, min(92, jpeg_quality)), subsampling=1)
-    jpeg_bytes = buf.getvalue()
-    digest = hashlib.blake2b(jpeg_bytes, digest_size=8).digest()
-
-    cx_u16 = min(65535, max(0, int(round(cursor_nx * 65535.0))))
-    cy_u16 = min(65535, max(0, int(round(cursor_ny * 65535.0))))
-    header = struct.pack(">4sHHHHII", LDF1_MAGIC, min(65535, screen_w), min(65535, screen_h), cx_u16, cy_u16, seq & 0xFFFFFFFF, 1)
-    return header + jpeg_bytes, digest
+    return encode_ldf1_frame(max_width, jpeg_quality, seq)
 
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -403,11 +416,14 @@ def ws_encode_frame(opcode: int, payload: bytes) -> bytes:
 class RelayClientSession:
     """State holder for an authenticated session running over the 5G WSS MQTT Relay."""
 
-    def __init__(self, send_fn) -> None:
+    def __init__(self, send_fn, use_ldf2: bool = False, supports_ack: bool = False) -> None:
         self.send_fn = send_fn
         self.authenticated = False
         self.last_active = time.monotonic()
-        self.stream_cfg = {"fps": 8, "quality": 50, "mode": "desktop", "max_width": 1024}
+        self.use_ldf2 = use_ldf2
+        self.encoder = LDF2TileEncoder(tile_size=64, allow_refinement=False)
+        self.flow = AdaptiveFlowController(supports_ack=supports_ack, is_relay=True, max_in_flight=3)
+        self.stream_cfg = {"fps": 14 if use_ldf2 else 8, "quality": 50, "mode": "desktop", "max_width": 1024}
         self.task: asyncio.Task | None = None
 
 
@@ -475,7 +491,7 @@ class LapDuoHostServer:
         elif mtype == "scroll":
             win32_scroll(float(msg.get("dx") or 0.0), float(msg.get("dy") or 0.0))
         elif mtype == "key_event":
-            win32_key_event(str(msg.get("key") or ""), list(msg.get("modifiers") or []))
+            win32_key_event(str(msg.get("key") or ""), list(msg.get("modifiers") or []), str(msg.get("action") or "tap"))
         elif mtype == "inject_text":
             win32_inject_unicode_text(str(msg.get("text") or ""), submit_enter=bool(msg.get("submitEnter", True)))
         elif mtype == "list_windows":
@@ -488,6 +504,10 @@ class LapDuoHostServer:
             text = str(msg.get("text") or "")
             if text:
                 win32_set_clipboard(text)
+        elif mtype == "get_clipboard":
+            clip = win32_get_clipboard()
+            if clip:
+                await send_json_fn({"type": "clipboard", "text": clip})
         elif mtype == "ping":
             await send_json_fn({"type": "pong", "clientTs": msg.get("clientTs")})
 
@@ -510,10 +530,13 @@ class LapDuoHostServer:
             if self.settings.verify_credentials(pw, tok):
                 if sess and sess.task:
                     sess.task.cancel()
-                sess = RelayClientSession(send_reply_bytes)
+                caps = {str(c).lower() for c in (msg.get("capabilities") or [])}
+                use_ldf2 = "ldf2_tiles" in caps
+                supports_ack = "frame_ack" in caps
+                sess = RelayClientSession(send_reply_bytes, use_ldf2=use_ldf2, supports_ack=supports_ack)
                 sess.authenticated = True
-                sess.stream_cfg["fps"] = min(12, max(4, int(msg.get("fps") or 8)))
-                sess.stream_cfg["quality"] = min(60, max(35, int(msg.get("quality") or 50)))
+                sess.stream_cfg["fps"] = min(20 if use_ldf2 else 12, max(4, int(msg.get("fps") or (16 if use_ldf2 else 8))))
+                sess.stream_cfg["quality"] = min(65, max(35, int(msg.get("quality") or 52)))
                 sess.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
                 self.relay_sessions[session_id] = sess
 
@@ -532,7 +555,7 @@ class LapDuoHostServer:
                         "screenWidth": sw,
                         "screenHeight": sh,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
-                        "message": "Connected via Anywhere Relay",
+                        "message": "Connected via Anywhere Relay (LDF2)" if use_ldf2 else "Connected via Anywhere Relay",
                     }
                 )
 
@@ -546,22 +569,29 @@ class LapDuoHostServer:
                             if rs.stream_cfg["mode"] != "desktop":
                                 await asyncio.sleep(0.15)
                                 continue
+                            if not rs.flow.can_send():
+                                await asyncio.sleep(0.015)
+                                continue
                             t0 = time.perf_counter()
-                            seq += 1
-                            blob, digest = await loop.run_in_executor(
-                                None,
-                                capture_ldf1_frame_sync,
-                                int(rs.stream_cfg["max_width"]),
-                                int(rs.stream_cfg["quality"]),
-                                seq,
+                            max_w, qual, target_fps = rs.flow.recommended_params(
+                                int(rs.stream_cfg["fps"]), int(rs.stream_cfg["quality"])
                             )
-                            now = time.monotonic()
-                            if digest != last_digest or (now - last_sent) >= 0.8:
-                                last_digest = digest
-                                last_sent = now
-                                await rs.send_fn(blob)
-                            dt = 1.0 / max(4, int(rs.stream_cfg["fps"]))
-                            await asyncio.sleep(max(0.04, dt - (time.perf_counter() - t0)))
+                            seq += 1
+                            if rs.use_ldf2:
+                                blob = await loop.run_in_executor(None, rs.encoder.encode_next, max_w, qual, seq)
+                                if blob is not None:
+                                    rs.flow.mark_sent(seq)
+                                    await rs.send_fn(blob)
+                            else:
+                                blob, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, seq)
+                                now = time.monotonic()
+                                if digest != last_digest or (now - last_sent) >= 0.8:
+                                    last_digest = digest
+                                    last_sent = now
+                                    rs.flow.mark_sent(seq)
+                                    await rs.send_fn(blob)
+                            dt = 1.0 / max(4, target_fps)
+                            await asyncio.sleep(max(0.025, dt - (time.perf_counter() - t0)))
                     finally:
                         self.relay_sessions.pop(sid, None)
 
@@ -574,10 +604,20 @@ class LapDuoHostServer:
             return
         sess.last_active = time.monotonic()
         sess.send_fn = send_reply_bytes
-        if mtype == "stream_config":
-            sess.stream_cfg["fps"] = min(12, int(msg.get("fps") or 8))
-            sess.stream_cfg["quality"] = min(60, int(msg.get("quality") or 50))
+        if mtype == "frame_ack":
+            seq_val = int(msg.get("seq") or 0)
+            if seq_val > 0:
+                sess.flow.on_ack(seq_val)
+        elif mtype == "request_keyframe":
+            sess.encoder.request_keyframe()
+        elif mtype == "stream_config":
+            sess.stream_cfg["fps"] = min(20 if sess.use_ldf2 else 12, int(msg.get("fps") or 12))
+            sess.stream_cfg["quality"] = min(72, int(msg.get("quality") or 52))
             sess.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
+            preset = str(msg.get("preset") or "").lower()
+            if preset in ("auto", "smooth", "hd"):
+                sess.flow.quality_preset = preset
+                sess.encoder.request_keyframe()
         else:
             await self.execute_control_message(msg, send_json_reply)
 
@@ -763,7 +803,14 @@ class LapDuoHostServer:
         write_lock = asyncio.Lock()
         authenticated = False
         client_label = "iPhone Duo"
-        stream_cfg = {"fps": 22, "quality": 68, "mode": "desktop", "max_width": 1440}
+        use_ldf2 = False
+        is_tunneled = any(k in headers for k in ("x-forwarded-for", "cf-connecting-ip", "x-forwarded-host"))
+        ldf2_encoder = LDF2TileEncoder(tile_size=64)
+        flow = AdaptiveFlowController(supports_ack=False, is_relay=False, max_in_flight=2)
+        if is_tunneled:
+            # Safe WAN slow-start: keep first keyframe compact (~30-45 KB) before first frame_ack measures true RTT
+            flow.ewma_rtt_ms = 200.0
+        stream_cfg = {"fps": 28, "quality": 68, "mode": "desktop", "max_width": 1440}
         stop_event = asyncio.Event()
         ps_proc: asyncio.subprocess.Process | None = None
 
@@ -811,21 +858,30 @@ class LapDuoHostServer:
                 if not authenticated or stream_cfg["mode"] != "desktop":
                     await asyncio.sleep(0.08)
                     continue
+                if not flow.can_send():
+                    await asyncio.sleep(0.008)
+                    continue
                 t0 = time.perf_counter()
+                max_w, qual, target_fps = flow.recommended_params(int(stream_cfg["fps"]), int(stream_cfg["quality"]))
                 try:
                     seq += 1
-                    frame_bytes, digest = await loop.run_in_executor(
-                        None, capture_ldf1_frame_sync, int(stream_cfg["max_width"]), int(stream_cfg["quality"]), seq
-                    )
-                    now = time.monotonic()
-                    if digest != last_digest or (now - last_forced_ts) >= 0.35:
-                        last_digest = digest
-                        last_forced_ts = now
-                        await send_binary(frame_bytes)
+                    if use_ldf2:
+                        frame_bytes = await loop.run_in_executor(None, ldf2_encoder.encode_next, max_w, qual, seq)
+                        if frame_bytes is not None:
+                            flow.mark_sent(seq)
+                            await send_binary(frame_bytes)
+                    else:
+                        frame_bytes, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, seq)
+                        now = time.monotonic()
+                        if digest != last_digest or (now - last_forced_ts) >= 0.35:
+                            last_digest = digest
+                            last_forced_ts = now
+                            flow.mark_sent(seq)
+                            await send_binary(frame_bytes)
                 except Exception:
-                    await asyncio.sleep(0.2)
-                target_dt = 1.0 / max(5, min(35, int(stream_cfg["fps"])))
-                await asyncio.sleep(max(0.008, target_dt - (time.perf_counter() - t0)))
+                    await asyncio.sleep(0.15)
+                target_dt = 1.0 / max(5, min(40, target_fps))
+                await asyncio.sleep(max(0.006, target_dt - (time.perf_counter() - t0)))
 
         streamer_task = asyncio.create_task(desktop_stream_loop())
 
@@ -854,8 +910,12 @@ class LapDuoHostServer:
                     if self.settings.verify_credentials(provided_pw, provided_tok):
                         authenticated = True
                         client_label = str(msg.get("deviceName") or "iPhone Duo")
+                        caps = {str(c).lower() for c in (msg.get("capabilities") or [])}
+                        use_ldf2 = "ldf2_tiles" in caps
+                        flow.supports_ack = "frame_ack" in caps
+                        ldf2_encoder.request_keyframe()
                         self.connected_clients.append(client_label)
-                        stream_cfg["fps"] = int(msg.get("fps") or 22)
+                        stream_cfg["fps"] = int(msg.get("fps") or (30 if use_ldf2 else 22))
                         stream_cfg["quality"] = int(msg.get("quality") or 68)
                         stream_cfg["mode"] = str(msg.get("mode") or "desktop")
                         issued_token = (
@@ -877,7 +937,7 @@ class LapDuoHostServer:
                                 "screenWidth": sw,
                                 "screenHeight": sh,
                                 "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
-                                "message": "Connected",
+                                "message": "Connected (LDF2)" if use_ldf2 else "Connected",
                             }
                         )
                         if stream_cfg["mode"] == "terminal":
@@ -896,12 +956,24 @@ class LapDuoHostServer:
                 if not authenticated:
                     continue
 
-                if mtype == "stream_config":
+                if mtype == "frame_ack":
+                    seq_val = int(msg.get("seq") or 0)
+                    if seq_val > 0:
+                        flow.on_ack(seq_val)
+                elif mtype == "request_keyframe":
+                    ldf2_encoder.request_keyframe()
+                elif mtype == "stream_config":
                     stream_cfg["fps"] = int(msg.get("fps") or stream_cfg["fps"])
                     stream_cfg["quality"] = int(msg.get("quality") or stream_cfg["quality"])
                     stream_cfg["mode"] = str(msg.get("mode") or stream_cfg["mode"])
+                    preset = str(msg.get("preset") or "").lower()
+                    if preset in ("auto", "smooth", "hd"):
+                        flow.quality_preset = preset
+                        ldf2_encoder.request_keyframe()
                     if stream_cfg["mode"] == "terminal":
                         await ensure_powershell()
+                    elif stream_cfg["mode"] == "desktop":
+                        ldf2_encoder.request_keyframe()
                 elif mtype == "terminal_input":
                     proc = await ensure_powershell()
                     cmd = str(msg.get("command") or "")
@@ -957,15 +1029,18 @@ async def async_main(args: argparse.Namespace) -> None:
     server = await asyncio.start_server(srv.handle_connection, srv.bind_host, srv.port)
     dashboard_url = f"http://127.0.0.1:{srv.port}/"
 
-    tunnel_proc = None
+    tunnel_mgr: CloudflaredTunnelManager | None = None
+    tunnel_task: asyncio.Task | None = None
     if not args.no_tunnel and srv.settings.enable_public_tunnel:
-        def on_tunnel_ready(wss_url: str) -> None:
+        def on_tunnel_url(wss_url: str | None) -> None:
             srv.public_wss_url = wss_url
-            print(f"  [公网高速隧道已就绪] {wss_url}", flush=True)
+            if wss_url:
+                print(f"  [公网高速隧道已就绪 (HTTP/2)] {wss_url}", flush=True)
             if srv.bridge:
                 asyncio.create_task(srv.bridge.publish_directory_now())
 
-        tunnel_proc = await start_cloudflared_quick_tunnel(srv.port, on_tunnel_ready)
+        tunnel_mgr = CloudflaredTunnelManager(srv.port, on_tunnel_url, auto_install=True)
+        tunnel_task = asyncio.create_task(tunnel_mgr.run_forever())
 
     if not args.no_relay:
         srv.bridge = HostAnywhereBridge(
@@ -977,12 +1052,13 @@ async def async_main(args: argparse.Namespace) -> None:
 
     pw_info = srv.settings.access_password if srv.settings.access_password else "免密码（凭 9 位识别码或已绑定设备直连）"
     print("=" * 64, flush=True)
-    print(f"  折本 LapDuo Windows 被控端已启动 ({srv.host_name})", flush=True)
+    print(f"  折本 LapDuo Windows 被控端 v1.3 已启动 ({srv.host_name})", flush=True)
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)
     if srv.hevc_direct_url or srv.hevc_tailscale_url:
         print(f"  120fps引擎 : TailRemote 已启用 ({srv.hevc_codecs}) -> {redact_url_secret(srv.hevc_direct_url or srv.hevc_tailscale_url)}", flush=True)
+    print(f"  跨网加速   : LDF2 增量脏矩形 + frame_ack 控流 + Cloudflare HTTP/2 隧道", flush=True)
     print(f"  管理控制台 : {dashboard_url}", flush=True)
     print("=" * 64, flush=True)
 
@@ -993,8 +1069,10 @@ async def async_main(args: argparse.Namespace) -> None:
         async with server:
             await server.serve_forever()
     finally:
-        if tunnel_proc and tunnel_proc.returncode is None:
-            tunnel_proc.terminate()
+        if tunnel_task:
+            tunnel_task.cancel()
+        if tunnel_mgr:
+            await tunnel_mgr.stop()
 
 
 def main() -> None:

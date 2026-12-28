@@ -172,8 +172,9 @@ actor AnywhereRelayTransport {
                     guard case .data(let raw) = msg else { continue }
                     for pkt in MQTTWireCodec.decodePackets(from: raw) {
                         if case .publish(let topic, let payload, _) = pkt, topic == subscribedTopic {
-                            if payload.count > LapDuoBinaryFrame.headerSize,
-                               Array(payload.prefix(4)) == LapDuoBinaryFrame.magic {
+                            let prefix4 = payload.count >= 4 ? Array(payload.prefix(4)) : []
+                            if (payload.count > LapDuoBinaryFrame.headerSize && prefix4 == LapDuoBinaryFrame.magic)
+                                || (payload.count >= LapDuoTileFrame.headerSize && prefix4 == LapDuoTileFrame.magic) {
                                 onBinaryFrame(payload)
                             } else if let str = String(data: payload, encoding: .utf8) {
                                 onJSONText(str)

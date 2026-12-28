@@ -138,9 +138,17 @@ def verify_structure() -> None:
         "host/qr_svg.py",
         "host/host_settings.py",
         "host/mqtt_bridge.py",
+        "host/cloudflared_sidecar.py",
+        "host/screen_capture.py",
         "host/tailremote_sidecar.py",
         "host/lapduo_host.py",
         "host/start_host.bat",
+        "desktop/client_settings.py",
+        "desktop/client_transport.py",
+        "desktop/remote_canvas.py",
+        "desktop/remote_window.py",
+        "desktop/lapduo_desktop.py",
+        "desktop/build_exe.py",
     ]
     for rel in required:
         check((ROOT / rel).is_file(), f"Missing required file: {rel}")
@@ -190,18 +198,23 @@ def verify_swift_sources() -> None:
         check("Button" not in upper_clean, f"{stage_rel} must contain ZERO Button controls (100% unobstructed upper display)")
         check(".toolbar" not in upper_clean, f"{stage_rel} must contain ZERO toolbars")
 
+    # Anti-regression: UpperScreenStageView must hide synthetic cursor during HEVC & never use oversized 18x24 cursor
+    upper_full = (ROOT / "App/Stage/UpperScreenStageView.swift").read_text(encoding="utf-8")
+    check("if !session.isHEVCPlaying" in upper_full, "UpperScreenStageView must hide synthetic cursor when TailRemote HEVC is playing")
+    check("width: 18, height: 24" not in upper_full, "UpperScreenStageView must not use legacy oversized 18x24 cursor")
+
 
 def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "1.2.0"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "1.3.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "1.2.0", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v1.2.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "1.3.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v1.3.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")
@@ -223,9 +236,36 @@ def verify_configs_and_protocol() -> None:
     svg = qr_svg.render_qr_svg(sample_uri)
     check(svg.startswith("<svg") and "</svg>" in svg, "Invalid QR SVG output")
 
-    # Verify LDF1 20-byte header matches Swift LapDuoBinaryFrame layout
+    # Verify LDF1 20-byte header & LDF2 24-byte dirty-tile header + flow control
     hdr = struct.pack(">4sHHHHII", b"LDF1", 1920, 1080, 32768, 16384, 7, 1)
     check(len(hdr) == 20 and hdr[:4] == b"LDF1", "LDF1 binary header must be exactly 20 bytes")
+
+    import py_compile
+    for py_path in list((ROOT / "host").glob("*.py")) + list((ROOT / "desktop").glob("*.py")):
+        try:
+            py_compile.compile(str(py_path), doraise=True)
+        except Exception as exc:
+            check(False, f"Python syntax error in {py_path.relative_to(ROOT)}: {exc}")
+
+    import numpy as np
+    import screen_capture
+    enc = screen_capture.LDF2TileEncoder(tile_size=64)
+    img_a = np.zeros((720, 1280, 3), dtype=np.uint8)
+    kf = enc.encode_next(1280, 65, 1, bgr_override=(img_a, 1440, 900, 0.25, 0.5))
+    check(kf is not None and kf[:4] == b"LDF2" and len(kf) > 24, "LDF2 keyframe encoding failed")
+    cursor_only = enc.encode_next(1280, 65, 2, bgr_override=(img_a, 1440, 900, 0.75, 0.5))
+    check(cursor_only is not None and len(cursor_only) == 24, f"Expected 24-byte cursor-only LDF2 frame, got {len(cursor_only) if cursor_only else None}")
+    img_b = img_a.copy()
+    img_b[100:150, 200:280] = (20, 140, 255)
+    delta = enc.encode_next(1280, 65, 3, bgr_override=(img_b, 1440, 900, 0.75, 0.5))
+    check(delta is not None and delta[:4] == b"LDF2" and len(delta) < len(kf), "LDF2 dirty-tile delta should be smaller than keyframe")
+
+    flow = screen_capture.AdaptiveFlowController(supports_ack=True, is_relay=False, max_in_flight=2)
+    flow.mark_sent(1)
+    flow.mark_sent(2)
+    check(not flow.can_send(), "AdaptiveFlowController must block when in_flight == 2")
+    flow.on_ack(1)
+    check(flow.can_send(), "AdaptiveFlowController must unblock once frame_ack arrives")
 
 
 def main() -> int:

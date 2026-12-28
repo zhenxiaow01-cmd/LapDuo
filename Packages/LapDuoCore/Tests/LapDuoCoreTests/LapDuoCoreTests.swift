@@ -87,6 +87,47 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertEqual(decoded?.jpegData, fakeJPEG)
     }
 
+    func testLDF2TileFrameRoundTripAndZeroTileCursorOnly() {
+        let cursorOnly = LapDuoTileFrame(
+            screenWidth: 1440,
+            screenHeight: 900,
+            frameWidth: 1280,
+            frameHeight: 800,
+            cursorNormalizedX: 0.42,
+            cursorNormalizedY: 0.68,
+            sequence: 101,
+            cursorVisible: true,
+            isKeyframe: false,
+            tiles: []
+        )
+        let cursorEncoded = cursorOnly.encode()
+        XCTAssertEqual(cursorEncoded.count, LapDuoTileFrame.headerSize)
+        let cursorDecoded = LapDuoTileFrame.decode(from: cursorEncoded)
+        XCTAssertEqual(cursorDecoded?.sequence, 101)
+        XCTAssertEqual(cursorDecoded?.tiles.count, 0)
+        XCTAssertEqual(cursorDecoded?.isKeyframe, false)
+
+        let patchA = LapDuoTilePatch(x: 64, y: 128, width: 128, height: 64, jpegData: Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]))
+        let patchB = LapDuoTilePatch(x: 320, y: 256, width: 64, height: 128, jpegData: Data([0xFF, 0xD8, 0x02, 0x03, 0xFF, 0xD9]))
+        let multi = LapDuoTileFrame(
+            screenWidth: 1920,
+            screenHeight: 1080,
+            frameWidth: 1280,
+            frameHeight: 720,
+            cursorNormalizedX: 0.1,
+            cursorNormalizedY: 0.9,
+            sequence: 102,
+            cursorVisible: true,
+            isKeyframe: true,
+            tiles: [patchA, patchB]
+        )
+        let decodedMulti = LapDuoTileFrame.decode(from: multi.encode())
+        XCTAssertEqual(decodedMulti?.frameWidth, 1280)
+        XCTAssertEqual(decodedMulti?.frameHeight, 720)
+        XCTAssertEqual(decodedMulti?.isKeyframe, true)
+        XCTAssertEqual(decodedMulti?.tiles, [patchA, patchB])
+    }
+
     func testTrackpadBallisticAccelerationAndScrollRatchet() {
         let kinematics = TrackpadKinematics(sensitivity: 1.0, scrollStepPoints: 12.0, leftEdgeSystemGuardPoints: 24.0)
         XCTAssertTrue(kinematics.isInsideLeftEdgeGuard(startX: 12))

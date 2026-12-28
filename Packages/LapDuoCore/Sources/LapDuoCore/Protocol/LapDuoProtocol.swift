@@ -270,9 +270,12 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
     public var deviceToken: String?
     public var issueTrustToken: Bool?
     public var deviceName: String?
+    public var capabilities: [String]?
     public var fps: Int?
     public var quality: Int?
+    public var preset: String?
     public var mode: String?
+    public var seq: UInt32?
     public var dx: Double?
     public var dy: Double?
     public var nx: Double?
@@ -298,7 +301,8 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         deviceToken: String? = nil,
         issueTrustToken: Bool = true,
         deviceName: String,
-        fps: Int = 22,
+        capabilities: [String] = ["ldf2_tiles", "frame_ack"],
+        fps: Int = 28,
         quality: Int = 68,
         mode: UpperStageMode = .desktop
     ) -> LapDuoClientEnvelope {
@@ -307,10 +311,21 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         env.deviceToken = deviceToken
         env.issueTrustToken = issueTrustToken
         env.deviceName = deviceName
+        env.capabilities = capabilities
         env.fps = fps
         env.quality = quality
         env.mode = mode.rawValue
         return env
+    }
+
+    public static func frameAck(seq: UInt32) -> LapDuoClientEnvelope {
+        var env = LapDuoClientEnvelope(type: "frame_ack")
+        env.seq = seq
+        return env
+    }
+
+    public static func requestKeyframe() -> LapDuoClientEnvelope {
+        LapDuoClientEnvelope(type: "request_keyframe")
     }
 
     public static func pointerMove(dx: Double, dy: Double) -> LapDuoClientEnvelope {
@@ -511,6 +526,164 @@ public struct LapDuoBinaryFrame: Equatable, Sendable {
     }
 
     private static func appendUInt32BE(_ v: UInt32, to data: inout Data) {
+        data.append(UInt8((v >> 24) & 0xFF))
+        data.append(UInt8((v >> 16) & 0xFF))
+        data.append(UInt8((v >> 8) & 0xFF))
+        data.append(UInt8(v & 0xFF))
+    }
+
+    private static func readUInt16BE(_ b: [UInt8], offset: Int) -> UInt16 {
+        (UInt16(b[offset]) << 8) | UInt16(b[offset + 1])
+    }
+
+    private static func readUInt32BE(_ b: [UInt8], offset: Int) -> UInt32 {
+        (UInt32(b[offset]) << 24)
+            | (UInt32(b[offset + 1]) << 16)
+            | (UInt32(b[offset + 2]) << 8)
+            | UInt32(b[offset + 3])
+    }
+}
+
+// MARK: - Dirty-Tile Delta Frame (`LDF2` 24-byte Header + N JPEG Rectangles)
+
+public struct LapDuoTilePatch: Equatable, Sendable {
+    public let x: Int
+    public let y: Int
+    public let width: Int
+    public let height: Int
+    public let jpegData: Data
+
+    public init(x: Int, y: Int, width: Int, height: Int, jpegData: Data) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.jpegData = jpegData
+    }
+}
+
+public struct LapDuoTileFrame: Equatable, Sendable {
+    public static let magic: [UInt8] = [0x4C, 0x44, 0x46, 0x32]
+    public static let headerSize = 24
+    public static let tileHeaderSize = 12
+
+    public let screenWidth: Int
+    public let screenHeight: Int
+    public let frameWidth: Int
+    public let frameHeight: Int
+    public let cursorNormalizedX: Double
+    public let cursorNormalizedY: Double
+    public let sequence: UInt32
+    public let cursorVisible: Bool
+    public let isKeyframe: Bool
+    public let tiles: [LapDuoTilePatch]
+
+    public init(
+        screenWidth: Int,
+        screenHeight: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        cursorNormalizedX: Double,
+        cursorNormalizedY: Double,
+        sequence: UInt32,
+        cursorVisible: Bool = true,
+        isKeyframe: Bool = false,
+        tiles: [LapDuoTilePatch]
+    ) {
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
+        self.frameWidth = frameWidth
+        self.frameHeight = frameHeight
+        self.cursorNormalizedX = min(1.0, max(0.0, cursorNormalizedX))
+        self.cursorNormalizedY = min(1.0, max(0.0, cursorNormalizedY))
+        self.sequence = sequence
+        self.cursorVisible = cursorVisible
+        self.isKeyframe = isKeyframe
+        self.tiles = tiles
+    }
+
+    public func encode() -> Data {
+        let totalTileBytes = tiles.reduce(0) { $0 + Self.tileHeaderSize + $1.jpegData.count }
+        var out = Data(capacity: Self.headerSize + totalTileBytes)
+        out.append(contentsOf: Self.magic)
+
+        appendUInt16BE(UInt16(clamping: screenWidth), to: &out)
+        appendUInt16BE(UInt16(clamping: screenHeight), to: &out)
+        appendUInt16BE(UInt16(clamping: frameWidth), to: &out)
+        appendUInt16BE(UInt16(clamping: frameHeight), to: &out)
+        appendUInt16BE(UInt16(clamping: Int((cursorNormalizedX * 65535.0).rounded())), to: &out)
+        appendUInt16BE(UInt16(clamping: Int((cursorNormalizedY * 65535.0).rounded())), to: &out)
+        appendUInt32BE(sequence, to: &out)
+
+        let flags: UInt16 = (cursorVisible ? 1 : 0) | (isKeyframe ? 2 : 0)
+        appendUInt16BE(flags, to: &out)
+        appendUInt16BE(UInt16(clamping: tiles.count), to: &out)
+
+        for tile in tiles {
+            appendUInt16BE(UInt16(clamping: tile.x), to: &out)
+            appendUInt16BE(UInt16(clamping: tile.y), to: &out)
+            appendUInt16BE(UInt16(clamping: tile.width), to: &out)
+            appendUInt16BE(UInt16(clamping: tile.height), to: &out)
+            appendUInt32BE(UInt32(clamping: tile.jpegData.count), to: &out)
+            out.append(tile.jpegData)
+        }
+        return out
+    }
+
+    public static func decode(from data: Data) -> LapDuoTileFrame? {
+        guard data.count >= Self.headerSize else { return nil }
+        let header = [UInt8](data.prefix(Self.headerSize))
+        guard Array(header[0..<4]) == Self.magic else { return nil }
+
+        let sw = Int(readUInt16BE(header, offset: 4))
+        let sh = Int(readUInt16BE(header, offset: 6))
+        let fw = Int(readUInt16BE(header, offset: 8))
+        let fh = Int(readUInt16BE(header, offset: 10))
+        let cx = Double(readUInt16BE(header, offset: 12)) / 65535.0
+        let cy = Double(readUInt16BE(header, offset: 14)) / 65535.0
+        let seq = readUInt32BE(header, offset: 16)
+        let flags = readUInt16BE(header, offset: 20)
+        let tileCount = Int(readUInt16BE(header, offset: 22))
+
+        var cursor = Self.headerSize
+        var parsedTiles: [LapDuoTilePatch] = []
+        parsedTiles.reserveCapacity(tileCount)
+
+        for _ in 0..<tileCount {
+            guard cursor + Self.tileHeaderSize <= data.count else { return nil }
+            let th = [UInt8](data.subdata(in: cursor..<(cursor + Self.tileHeaderSize)))
+            let tx = Int(readUInt16BE(th, offset: 0))
+            let ty = Int(readUInt16BE(th, offset: 2))
+            let tw = Int(readUInt16BE(th, offset: 4))
+            let thh = Int(readUInt16BE(th, offset: 6))
+            let len = Int(readUInt32BE(th, offset: 8))
+            cursor += Self.tileHeaderSize
+            guard len >= 0, cursor + len <= data.count else { return nil }
+            let jpeg = data.subdata(in: cursor..<(cursor + len))
+            cursor += len
+            parsedTiles.append(LapDuoTilePatch(x: tx, y: ty, width: tw, height: thh, jpegData: jpeg))
+        }
+
+        return LapDuoTileFrame(
+            screenWidth: sw,
+            screenHeight: sh,
+            frameWidth: fw,
+            frameHeight: fh,
+            cursorNormalizedX: cx,
+            cursorNormalizedY: cy,
+            sequence: seq,
+            cursorVisible: (flags & 1) != 0,
+            isKeyframe: (flags & 2) != 0,
+            tiles: parsedTiles
+        )
+    }
+
+    private func appendUInt16BE(_ v: UInt16, to data: inout Data) {
+        data.append(UInt8((v >> 8) & 0xFF))
+        data.append(UInt8(v & 0xFF))
+    }
+
+    private func appendUInt32BE(_ v: UInt32, to data: inout Data) {
         data.append(UInt8((v >> 24) & 0xFF))
         data.append(UInt8((v >> 16) & 0xFF))
         data.append(UInt8((v >> 8) & 0xFF))

@@ -70,19 +70,29 @@ struct UpperScreenStageView: View {
                             .opacity(session.isHEVCPlaying ? 1.0 : 0.01)
                         }
 
-                        // Precision high-contrast vector remote cursor overlay
-                        RemoteCursorVectorShape()
-                            .fill(Color.white)
-                            .overlay(
-                                RemoteCursorVectorShape()
-                                    .stroke(Color.black, lineWidth: 1.4)
-                            )
-                            .frame(width: 18, height: 24)
-                            .shadow(color: Color.black.opacity(0.55), radius: 3, x: 1, y: 2)
-                            .offset(
-                                x: session.cursorNormalized.x * fittedRect.width,
-                                y: session.cursorNormalized.y * fittedRect.height
-                            )
+                        // Proportional vector cursor overlay (ONLY when LDF1/LDF2 fallback is active;
+                        // hidden when TailRemote HEVC is playing because DXGI stream already contains the real OS cursor).
+                        // Counter-scaled against pinch zoom so zooming to 2x-4x never bloats the pointer.
+                        if !session.isHEVCPlaying {
+                            let rawCursorH = fittedRect.height * (22.0 / max(480.0, session.remoteScreenSize.height))
+                            let cursorH = min(12.5, max(8.5, rawCursorH)) / effectiveZoom
+                            let cursorW = cursorH * 0.65
+                            let strokeW = max(0.55, 0.9 / effectiveZoom)
+
+                            RemoteCursorVectorShape()
+                                .fill(Color.white)
+                                .overlay(
+                                    RemoteCursorVectorShape()
+                                        .stroke(Color.black, lineWidth: strokeW)
+                                )
+                                .frame(width: cursorW, height: cursorH)
+                                .shadow(color: Color.black.opacity(0.45), radius: max(0.8, 1.5 / effectiveZoom), x: 0.5, y: 1.0)
+                                .offset(
+                                    x: session.cursorNormalized.x * fittedRect.width,
+                                    y: session.cursorNormalized.y * fittedRect.height
+                                )
+                                .allowsHitTesting(false)
+                        }
                     }
                     .frame(width: fittedRect.width, height: fittedRect.height)
                     .scaleEffect(effectiveZoom)
