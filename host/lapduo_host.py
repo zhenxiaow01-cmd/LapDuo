@@ -33,6 +33,7 @@ from PIL import Image, ImageGrab
 from host_settings import HostSettings, format_device_id
 from mqtt_bridge import HostAnywhereBridge, start_cloudflared_quick_tunnel
 from qr_svg import render_qr_svg
+from tailremote_sidecar import ensure_started_and_get_endpoints, redact_url_secret
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -420,6 +421,9 @@ class LapDuoHostServer:
         if pin is not None:
             self.settings.update_password(pin)
         self.public_wss_url: str | None = None
+        self.hevc_direct_url: str | None = None
+        self.hevc_tailscale_url: str | None = None
+        self.hevc_codecs: str = ""
         self.connected_clients: list[str] = []
         self.started_at = time.time()
         self.relay_sessions: dict[str, RelayClientSession] = {}
@@ -440,6 +444,8 @@ class LapDuoHostServer:
             "lanPort": self.port,
             "tailscaleIp": self.tailscale_ip,
             "publicWssUrl": self.public_wss_url,
+            "hevcDirectUrl": self.hevc_direct_url,
+            "hevcTailscaleUrl": self.hevc_tailscale_url,
             "relayReady": True,
             "passwordRequired": bool(self.settings.access_password),
             "updatedAtEpoch": int(time.time()),
@@ -450,9 +456,10 @@ class LapDuoHostServer:
         ts_part = f"&ts={self.tailscale_ip}" if self.tailscale_ip else ""
         pw_part = f"&pin={quote(self.settings.access_password)}" if self.settings.access_password else ""
         wss_part = f"&wss={quote(self.public_wss_url)}" if self.public_wss_url else ""
+        hevc_part = f"&hevc={quote(self.hevc_direct_url)}" if self.hevc_direct_url else ""
         return (
             f"lapduo://pair?id={self.device_id}&host={self.lan_ip}&port={self.port}"
-            f"&name={q_name}{pw_part}{ts_part}{wss_part}"
+            f"&name={q_name}{pw_part}{ts_part}{wss_part}{hevc_part}"
         )
 
     async def execute_control_message(self, msg: dict, send_json_fn) -> None:
@@ -519,6 +526,9 @@ class LapDuoHostServer:
                         "hostName": self.host_name,
                         "deviceCode": self.device_id,
                         "trustedDeviceToken": issued,
+                        "hevcDirectUrl": self.hevc_direct_url,
+                        "hevcTailscaleUrl": self.hevc_tailscale_url,
+                        "hevcCodec": self.hevc_codecs or None,
                         "screenWidth": sw,
                         "screenHeight": sh,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
@@ -716,6 +726,8 @@ class LapDuoHostServer:
                     "lanIp": self.lan_ip,
                     "tailscaleIp": self.tailscale_ip,
                     "publicWssUrl": self.public_wss_url,
+                    "hevcActive": bool(self.hevc_direct_url or self.hevc_tailscale_url),
+                    "hevcCodecs": self.hevc_codecs,
                     "anywhereBroker": self.bridge.online_broker if self.bridge else None,
                     "passwordRequired": bool(self.settings.access_password),
                     "port": self.port,
@@ -859,6 +871,9 @@ class LapDuoHostServer:
                                 "hostName": self.host_name,
                                 "deviceCode": self.device_id,
                                 "trustedDeviceToken": issued_token,
+                                "hevcDirectUrl": self.hevc_direct_url,
+                                "hevcTailscaleUrl": self.hevc_tailscale_url,
+                                "hevcCodec": self.hevc_codecs or None,
                                 "screenWidth": sw,
                                 "screenHeight": sh,
                                 "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
@@ -931,6 +946,14 @@ def open_app_window(url: str) -> None:
 
 async def async_main(args: argparse.Namespace) -> None:
     srv = LapDuoHostServer(host=args.host, port=args.port, pin=args.pin)
+    if not args.no_hevc:
+        loop = asyncio.get_running_loop()
+        tr_info = await loop.run_in_executor(None, ensure_started_and_get_endpoints, srv.lan_ip, 7444, True)
+        if tr_info.get("active"):
+            srv.hevc_direct_url = tr_info.get("directUrl")
+            srv.hevc_tailscale_url = tr_info.get("tailscaleUrl")
+            srv.hevc_codecs = str(tr_info.get("codecs") or "HEVC/H264")
+
     server = await asyncio.start_server(srv.handle_connection, srv.bind_host, srv.port)
     dashboard_url = f"http://127.0.0.1:{srv.port}/"
 
@@ -958,6 +981,8 @@ async def async_main(args: argparse.Namespace) -> None:
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)
+    if srv.hevc_direct_url or srv.hevc_tailscale_url:
+        print(f"  120fps引擎 : TailRemote 已启用 ({srv.hevc_codecs}) -> {redact_url_secret(srv.hevc_direct_url or srv.hevc_tailscale_url)}", flush=True)
     print(f"  管理控制台 : {dashboard_url}", flush=True)
     print("=" * 64, flush=True)
 
@@ -979,6 +1004,7 @@ def main() -> None:
     parser.add_argument("--pin", default=None, help="Set fixed long-term password (omit to keep saved setting)")
     parser.add_argument("--no-tunnel", action="store_true", help="Disable optional cloudflared quick tunnel")
     parser.add_argument("--no-relay", action="store_true", help="Disable cross-network MQTT directory/relay")
+    parser.add_argument("--no-hevc", action="store_true", help="Disable TailRemote 120fps WebRTC sidecar")
     parser.add_argument("--open-ui", action="store_true", help="Open local status window on startup")
     args = parser.parse_args()
     try:

@@ -16,18 +16,20 @@ enum SessionConnectionState: Equatable {
     }
 }
 
-/// Manages real-time remote desktop/terminal streaming with Windows `lapduo_host.py` across 3 automatic tiers:
-/// 1. Same-Wi-Fi LAN / Tailscale Direct WebSocket (`< 8 ms`, 24+ FPS)
-/// 2. Cloudflare Public WSS Tunnel (`wss://*.trycloudflare.com/ws`, ~45 ms, 20+ FPS)
-/// 3. Built-in 5G Global WSS Relay (`wss://broker.emqx.io:8084/mqtt`, zero router config / zero VPN anywhere!)
-/// Automatically binds a persistent 256-bit `trustedDeviceToken` on first login so users never have to enter verification codes repeatedly.
+/// Coordinates dual-engine video (`TailRemote 120fps Hardware WebRTC` + `LapDuo LDF1 5G Relay Fallback`)
+/// alongside low-latency control, Unicode Chinese direct injection, window switching, and PowerShell terminal.
 @MainActor
 final class RemoteSessionClient: ObservableObject {
     @Published var state: SessionConnectionState = .idle
     @Published var upperMode: UpperStageMode = .desktop
-    @Published var deckLayout: LowerDeckLayout = .trackpad
+    @Published var deckLayout: LowerDeckLayout = .laptopCDeck
     @Published var pointerMode: PointerInteractionMode = .virtualPointer
     @Published var routeBadge: String = "直连"
+
+    // Dual-Engine Video State
+    @Published var activeHEVCURL: URL?
+    @Published var isHEVCPlaying: Bool = false
+    @Published var hevcCodecName: String = "HEVC"
 
     @Published var currentFrameImage: UIImage?
     @Published var remoteScreenSize: CGSize = CGSize(width: 1920, height: 1080)
@@ -47,7 +49,6 @@ final class RemoteSessionClient: ObservableObject {
     @Published var statusToast: String?
     @Published var isDragLocked: Bool = false
 
-    /// Invoked whenever a host issues or updates a persistent `trustedDeviceToken` / `deviceCode` so settings persist zero-code binding.
     var onTrustedHostBound: ((HostPairingPayload) -> Void)?
 
     private var activePayload: HostPairingPayload?
@@ -66,12 +67,12 @@ final class RemoteSessionClient: ObservableObject {
     private var isSandboxMode = false
     private var sandboxActiveApp = "Antigravity — D:\\LapDuo"
     private var sandboxAgentLogs: [String] = [
-        "[Antigravity] 9 位识别码免密直连就绪，正在监听下半屏操控座...",
-        "[Tip] 滑动触控板移动光标，或点击顶部『继续 ⏎ / 确认执行 / 切反重力』AI 宏！"
+        "[LapDuo v1.2] 120fps 硬解引擎 + 真笔记本 C 面操控座已就绪",
+        "[Tip] 上方 5 行笔记本键位支持 Shift+数字/Ctrl组合键，下方为 MacBook 一体式触控板"
     ]
     private var sandboxScrollOffset: Int = 0
 
-    // MARK: - Smart Anytime-Anywhere Connection Lifecycle
+    // MARK: - Smart Connection Lifecycle
 
     func connect(payload: HostPairingPayload, preferTailscale: Bool = false, fps: Int = 24, quality: Int = 70) {
         disconnect(silent: true)
@@ -88,7 +89,6 @@ final class RemoteSessionClient: ObservableObject {
     private func performSmartConnect(payload: HostPairingPayload, preferTailscale: Bool, fps: Int, quality: Int) async {
         let deviceName = UIDevice.current.name
 
-        // Path A: 9-digit Device ID (`本机识别码`) smart resolution + 3-tier fallback
         if payload.hasNineDigitID {
             let formattedID = payload.formattedDeviceCode
             state = .connecting("正在寻址识别码 \(formattedID)...")
@@ -101,18 +101,13 @@ final class RemoteSessionClient: ObservableObject {
                 merged.hostName = dir.hostName
                 merged.host = dir.lanIp
                 merged.port = dir.lanPort
-                if let ts = dir.tailscaleIp, !ts.isEmpty {
-                    merged.tailscaleHost = ts
-                }
-                if let wss = dir.publicWssUrl, !wss.isEmpty {
-                    merged.publicWssUrl = wss
-                }
+                if let ts = dir.tailscaleIp, !ts.isEmpty { merged.tailscaleHost = ts }
+                if let wss = dir.publicWssUrl, !wss.isEmpty { merged.publicWssUrl = wss }
+                if let hd = dir.hevcDirectUrl, !hd.isEmpty { merged.hevcDirectUrl = hd }
+                if let hts = dir.hevcTailscaleUrl, !hts.isEmpty { merged.hevcTailscaleUrl = hts }
                 activePayload = merged
             }
 
-            // Build candidate direct WebSocket routes in priority order:
-            // 1. Tailscale (if preferred) or LAN IP fast probe (1.3s)
-            // 2. Public Cloudflare WSS Tunnel (`wss://*.trycloudflare.com/ws`) (2.8s)
             var candidateRoutes: [(url: URL, label: String, timeout: Double)] = []
             if preferTailscale, let ts = merged.tailscaleHost, let tsURL = URL(string: "ws://\(ts):\(merged.port)/ws") {
                 candidateRoutes.append((tsURL, "Tailscale", 1.5))
@@ -143,7 +138,6 @@ final class RemoteSessionClient: ObservableObject {
                 }
             }
 
-            // Tier 3 Fallback: 100% NAT-proof Built-in 5G Global WSS Relay!
             if Task.isCancelled { return }
             state = .connecting("正在建立 5G 异地中继通道 (\(formattedID))...")
             let relay = AnywhereRelayTransport(deviceID: merged.deviceCode)
@@ -172,8 +166,7 @@ final class RemoteSessionClient: ObservableObject {
             }
 
             self.relayTransport = relay
-            self.routeBadge = "异地中继"
-            // Send auth with 5G-optimized initial stream config (10 FPS / Q52) so frames stay crisp and responsive
+            self.routeBadge = "5G中继"
             send(.auth(
                 pin: merged.pin,
                 deviceToken: merged.trustedDeviceToken,
@@ -185,7 +178,6 @@ final class RemoteSessionClient: ObservableObject {
             ))
             startPingLoop()
 
-            // Verify host responds to auth within 6 seconds
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 guard let self else { return }
@@ -197,7 +189,6 @@ final class RemoteSessionClient: ObservableObject {
             return
         }
 
-        // Path B: Explicit Direct IP / Custom WSS URL
         guard let wsURL = payload.webSocketURL(preferTailscale: preferTailscale) else {
             state = .failed("请输入 9 位本机识别码，或有效的电脑地址")
             ScreenAwakeGuard.shared.release(token: "remote-session")
@@ -214,7 +205,7 @@ final class RemoteSessionClient: ObservableObject {
             timeoutSeconds: 6.0
         )
         if !ok, case .connecting = state {
-            state = .failed("无法连接 \(payload.host):\(payload.port)，建议改用 9 位本机识别码随时随地连接")
+            state = .failed("无法连接 \(payload.host):\(payload.port)")
             ScreenAwakeGuard.shared.release(token: "remote-session")
         }
     }
@@ -278,7 +269,6 @@ final class RemoteSessionClient: ObservableObject {
 
             if handshakeOK {
                 if case .failed = state {
-                    // PIN/Token rejected explicitly by host — don't try slower fallback routes with same bad password
                     return true
                 }
                 receiveNextWebSocketMessage()
@@ -286,12 +276,60 @@ final class RemoteSessionClient: ObservableObject {
                 return true
             }
         } catch {
-            // Fall through to next route
+            // Try next candidate
         }
 
         task.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
         return false
+    }
+
+    // MARK: - TailRemote 120fps Hardware HEVC Engine Callbacks
+
+    func notifyHEVCStreamPlaying(fps: Int, width: Int, height: Int) {
+        let wasPlaying = isHEVCPlaying
+        isHEVCPlaying = true
+        measuredFPS = fps
+        if width > 0 && height > 0 {
+            remoteScreenSize = CGSize(width: width, height: height)
+        }
+        if !wasPlaying {
+            routeBadge = "\(hevcCodecName)高刷"
+            // Pause host Python ImageGrab JPEG loop so PC saves 100% duplicate capture CPU!
+            send(.setStreamConfig(fps: fps, quality: 70, mode: .desktop, wireModeOverride: "hevc_external", monitorId: activeMonitorId))
+        }
+    }
+
+    func fallbackFromHEVCToLDF1() {
+        guard activeHEVCURL != nil else { return }
+        activeHEVCURL = nil
+        if isHEVCPlaying {
+            isHEVCPlaying = false
+            routeBadge = (relayTransport != nil) ? "5G中继" : "直连"
+            let effFPS = (relayTransport != nil) ? 10 : 24
+            let effQual = (relayTransport != nil) ? 52 : 70
+            send(.setStreamConfig(fps: effFPS, quality: effQual, mode: upperMode, monitorId: activeMonitorId))
+        }
+    }
+
+    private func activateCandidateHEVCURL(directUrl: String?, tailscaleUrl: String?, codec: String?) {
+        if let codec, !codec.isEmpty {
+            hevcCodecName = codec.uppercased().contains("HEVC") ? "HEVC" : "硬解"
+        }
+        // Only engage LAN Direct WebRTC when we are actually on a direct LAN/Tailscale path (not external 5G relay)
+        if relayTransport == nil {
+            if routeBadge == "Tailscale", let ts = tailscaleUrl, let u = URL(string: ts) {
+                activeHEVCURL = u
+                return
+            }
+            if let d = directUrl, let u = URL(string: d) {
+                activeHEVCURL = u
+                return
+            }
+        }
+        if let ts = tailscaleUrl, let u = URL(string: ts) {
+            activeHEVCURL = u
+        }
     }
 
     func startInteractiveSandbox() {
@@ -301,7 +339,7 @@ final class RemoteSessionClient: ObservableObject {
         ScreenAwakeGuard.shared.acquire(token: "remote-session")
         remoteScreenSize = CGSize(width: 1440, height: 900)
         cursorNormalized = CGPoint(x: 0.54, y: 0.48)
-        measuredFPS = 60
+        measuredFPS = 120
         latencyMs = 2
         remoteWindows = [
             RemoteWindowInfo(hwnd: 101, title: "Antigravity — D:\\LapDuo", processName: "Antigravity.exe", isForeground: true),
@@ -309,8 +347,8 @@ final class RemoteSessionClient: ObservableObject {
             RemoteWindowInfo(hwnd: 103, title: "Google Chrome — GitHub Release", processName: "chrome.exe", isForeground: false)
         ]
         terminalLines = [
-            "LapDuo Sandbox PowerShell 7.4 (iPhone Duo Half-Fold Preview)",
-            "上半屏 100% 零遮挡纯净显示，所有控制收进折痕下方机械操控座。",
+            "LapDuo Sandbox PowerShell 7.4 (iPhone Duo Laptop C-Deck Preview)",
+            "上半屏 100% 零遮挡纯净显示；下半屏为 MacBook C 面键位 + 一体式触控板。",
             "PS D:\\LapDuo> "
         ]
         state = .connected(hostName: "本地交互沙盒 PC", isSandbox: true)
@@ -323,6 +361,8 @@ final class RemoteSessionClient: ObservableObject {
         pingTimer?.invalidate()
         pingTimer = nil
         isDragLocked = false
+        activeHEVCURL = nil
+        isHEVCPlaying = false
 
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
@@ -346,9 +386,13 @@ final class RemoteSessionClient: ObservableObject {
     func setUpperMode(_ mode: UpperStageMode, fps: Int = 24, quality: Int = 70) {
         upperMode = mode
         if !isSandboxMode {
-            let effFPS = (relayTransport != nil) ? min(12, fps) : fps
-            let effQual = (relayTransport != nil) ? min(55, quality) : quality
-            send(.setStreamConfig(fps: effFPS, quality: effQual, mode: mode, monitorId: activeMonitorId))
+            if mode == .desktop, isHEVCPlaying {
+                send(.setStreamConfig(fps: fps, quality: quality, mode: .desktop, wireModeOverride: "hevc_external", monitorId: activeMonitorId))
+            } else {
+                let effFPS = (relayTransport != nil) ? min(12, fps) : fps
+                let effQual = (relayTransport != nil) ? min(55, quality) : quality
+                send(.setStreamConfig(fps: effFPS, quality: effQual, mode: mode, monitorId: activeMonitorId))
+            }
         } else if mode == .desktop {
             renderSandboxDesktopFrame()
         }
@@ -377,7 +421,7 @@ final class RemoteSessionClient: ObservableObject {
         pendingDY += dy
         guard !pointerFlushScheduled else { return }
         pointerFlushScheduled = true
-        let coalesceNs: UInt64 = (relayTransport != nil) ? 38_000_000 : 14_000_000
+        let coalesceNs: UInt64 = (relayTransport != nil) ? 38_000_000 : 10_000_000
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: coalesceNs)
             guard let self else { return }
@@ -422,7 +466,7 @@ final class RemoteSessionClient: ObservableObject {
         if !isSandboxMode {
             send(.mouseButton(.left, action: isDragLocked ? .down : .up))
         } else {
-            showToast(isDragLocked ? "已开启左键拖拽锁" : "已释放拖拽锁")
+            showToast(isDragLocked ? "拖拽锁已开启" : "拖拽锁已释放")
         }
     }
 
@@ -442,8 +486,8 @@ final class RemoteSessionClient: ObservableObject {
         }
         if isSandboxMode {
             let modPrefix = modifiers.map { $0.rawValue.uppercased() }.joined(separator: "+")
-            let chord = modPrefix.isEmpty ? key.uppercased() : "\(modPrefix)+\(key.uppercased())"
-            sandboxAgentLogs.append("[机械键盘] 触发按键: \(chord)")
+            let chord = modPrefix.isEmpty ? key : "\(modPrefix)+\(key.uppercased())"
+            sandboxAgentLogs.append("[笔记本键盘] 按键: \(chord)")
             trimSandboxLogs()
             renderSandboxDesktopFrame()
             return
@@ -550,7 +594,7 @@ final class RemoteSessionClient: ObservableObject {
         }
     }
 
-    // MARK: - Unified Send / Receive (Direct WebSocket + 5G WSS Relay)
+    // MARK: - Unified Send / Receive
 
     private func send(_ envelope: LapDuoClientEnvelope) {
         guard let data = try? JSONEncoder().encode(envelope),
@@ -600,14 +644,16 @@ final class RemoteSessionClient: ObservableObject {
             return
         }
         Task { @MainActor in
-            self.currentFrameImage = image
-            if parsed.screenWidth > 0 && parsed.screenHeight > 0 {
-                self.remoteScreenSize = CGSize(width: parsed.screenWidth, height: parsed.screenHeight)
+            if !self.isHEVCPlaying {
+                self.currentFrameImage = image
+                if parsed.screenWidth > 0 && parsed.screenHeight > 0 {
+                    self.remoteScreenSize = CGSize(width: parsed.screenWidth, height: parsed.screenHeight)
+                }
+                self.recordFrameArrival()
             }
             if parsed.cursorVisible {
                 self.cursorNormalized = CGPoint(x: parsed.cursorNormalizedX, y: parsed.cursorNormalizedY)
             }
-            self.recordFrameArrival()
         }
     }
 
@@ -627,7 +673,10 @@ final class RemoteSessionClient: ObservableObject {
                 monitors = env.monitors ?? []
                 state = .connected(hostName: host, isSandbox: false)
 
-                // Persist permanent 9-digit deviceCode & 256-bit trustedDeviceToken so user NEVER needs a verification code again!
+                let directHEVC = env.hevcDirectUrl ?? activePayload?.hevcDirectUrl
+                let tsHEVC = env.hevcTailscaleUrl ?? activePayload?.hevcTailscaleUrl
+                activateCandidateHEVCURL(directUrl: directHEVC, tailscaleUrl: tsHEVC, codec: env.hevcCodec)
+
                 if var updated = activePayload {
                     updated.hostName = host
                     if let code = env.deviceCode, !code.isEmpty {
@@ -636,19 +685,22 @@ final class RemoteSessionClient: ObservableObject {
                     if let issuedToken = env.trustedDeviceToken, !issuedToken.isEmpty {
                         updated.trustedDeviceToken = issuedToken
                     }
+                    if let directHEVC { updated.hevcDirectUrl = directHEVC }
+                    if let tsHEVC { updated.hevcTailscaleUrl = tsHEVC }
                     activePayload = updated
                     onTrustedHostBound?(updated)
                 }
 
                 send(.listWindows())
             } else {
-                let msg = env.message ?? "访问码校验未通过（若电脑开启了长期验证码，首次连接请填写一次，绑定后永久免输）"
+                let msg = env.message ?? "访问码校验未通过"
                 disconnect(silent: true)
                 state = .failed(msg)
             }
 
         case "frame":
-            if let b64 = env.jpegBase64,
+            if !isHEVCPlaying,
+               let b64 = env.jpegBase64,
                let imgData = Data(base64Encoded: b64),
                let img = UIImage(data: imgData) {
                 currentFrameImage = img
@@ -738,7 +790,7 @@ final class RemoteSessionClient: ObservableObject {
     private func showToast(_ msg: String) {
         statusToast = msg
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             if self?.statusToast == msg {
                 self?.statusToast = nil
             }
@@ -793,7 +845,7 @@ final class RemoteSessionClient: ObservableObject {
             return
         }
         if trimmed.lowercased().contains("git status") {
-            terminalLines.append("On branch main — clean working tree (iPhone Duo Half-Fold Mode active)")
+            terminalLines.append("On branch main — clean working tree (120fps Laptop C-Deck active)")
         } else if trimmed.lowercased() == "cls" || trimmed.lowercased() == "clear" {
             terminalLines = ["PS D:\\LapDuo> "]
             return
@@ -841,7 +893,7 @@ final class RemoteSessionClient: ObservableObject {
                 .font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular),
                 .foregroundColor: UIColor(white: 0.72, alpha: 1)
             ]
-            let headerInfo = "上半屏 100% 零遮挡远程桌面预览  |  滚动偏移: \(sandboxScrollOffset)  |  光标: (\(Int(cursorNormalized.x * 1280)), \(Int(cursorNormalized.y * 800)))"
+            let headerInfo = "上半屏 100% 零遮挡远程桌面  |  滚轮: \(sandboxScrollOffset)  |  光标: (\(Int(cursorNormalized.x * 1280)), \(Int(cursorNormalized.y * 800)))"
             headerInfo.draw(at: CGPoint(x: 96, y: 92), withAttributes: subAttrs)
 
             let logAttrs: [NSAttributedString.Key: Any] = [
@@ -860,7 +912,7 @@ final class RemoteSessionClient: ObservableObject {
                 .font: UIFont.systemFont(ofSize: 14, weight: .medium),
                 .foregroundColor: UIColor(white: 0.82, alpha: 1)
             ]
-            "⊞ Windows 11  ·  Antigravity IDE  ·  9 位识别码随时随地无人值守已开启".draw(
+            "⊞ Windows 11  ·  Antigravity IDE  ·  TailRemote 120fps + MacBook C-Deck".draw(
                 at: CGPoint(x: 24, y: size.height - 31),
                 withAttributes: barAttrs
             )

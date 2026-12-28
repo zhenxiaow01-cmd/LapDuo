@@ -14,16 +14,27 @@ public enum UpperStageMode: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
+/// Clean MacBook-style Lower Deck layout modes (de-bloated from 3 cramped modes down to 2 ergonomic modes).
 public enum LowerDeckLayout: String, Codable, CaseIterable, Equatable, Sendable {
-    case trackpad = "trackpad"
-    case splitCombo = "split_combo"
-    case keyboard = "keyboard"
+    /// True Laptop C-Deck: 5-row ANSI Laptop Keyboard above + Centered MacBook Unibody Force-Touch Trackpad below!
+    case laptopCDeck = "laptop_c_deck"
+    /// Full-area Unibody Trackpad (keyboard collapsed when purely browsing).
+    case trackpadOnly = "trackpad"
 
     public var title: String {
         switch self {
-        case .trackpad: return "触控板"
-        case .splitCombo: return "触控+键盘"
-        case .keyboard: return "全能键盘"
+        case .laptopCDeck: return "笔记本键盘+触控板"
+        case .trackpadOnly: return "全屏大触控板"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "laptop_c_deck"
+        switch raw {
+        case "trackpad":
+            self = .trackpadOnly
+        default:
+            self = .laptopCDeck
         }
     }
 }
@@ -68,11 +79,9 @@ public enum RemoteKeyAction: String, Codable, Equatable, Sendable {
     case up
 }
 
-// MARK: - Host Discovery, 9-Digit Device ID & Unattended Trusted Device Token
+// MARK: - Host Discovery, 9-Digit Device ID, Trusted Token & TailRemote HEVC Endpoints
 
 public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
-    /// Uniquely keyed by 9-digit `deviceCode` when present (so IP changes across reboots/networks never duplicate a PC!),
-    /// falling back to `host:port` for legacy direct-IP entries.
     public var id: String {
         let cleanCode = DeviceIDHelper.normalize(deviceCode)
         if cleanCode.count == 9 {
@@ -85,12 +94,11 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
     public var host: String
     public var tailscaleHost: String?
     public var publicWssUrl: String?
+    public var hevcDirectUrl: String?
+    public var hevcTailscaleUrl: String?
     public var port: Int
-    /// 9-digit fixed Sunlogin-style Device ID (`本机识别码`, e.g. `"518392746"`).
     public var deviceCode: String
-    /// Optional permanent access password (`长期验证码，可为空`).
     public var pin: String
-    /// Long-lived trusted device token issued by Windows Host on first successful login — enables 0-code unattended reconnect forever!
     public var trustedDeviceToken: String?
     public var useTLS: Bool
 
@@ -113,6 +121,8 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
         host: String = "",
         tailscaleHost: String? = nil,
         publicWssUrl: String? = nil,
+        hevcDirectUrl: String? = nil,
+        hevcTailscaleUrl: String? = nil,
         port: Int = 9480,
         deviceCode: String = "",
         pin: String = "",
@@ -123,6 +133,8 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
         self.host = host
         self.tailscaleHost = tailscaleHost
         self.publicWssUrl = publicWssUrl
+        self.hevcDirectUrl = hevcDirectUrl
+        self.hevcTailscaleUrl = hevcTailscaleUrl
         self.port = port
         self.deviceCode = DeviceIDHelper.normalize(deviceCode)
         self.pin = pin
@@ -130,9 +142,8 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
         self.useTLS = useTLS
     }
 
-    // Backward-compatible Codable init so v1.0.0 saved hosts upgrade seamlessly
     enum CodingKeys: String, CodingKey {
-        case hostName, host, tailscaleHost, publicWssUrl, port, deviceCode, pin, trustedDeviceToken, useTLS
+        case hostName, host, tailscaleHost, publicWssUrl, hevcDirectUrl, hevcTailscaleUrl, port, deviceCode, pin, trustedDeviceToken, useTLS
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,6 +152,8 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
         self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
         self.tailscaleHost = try c.decodeIfPresent(String.self, forKey: .tailscaleHost)
         self.publicWssUrl = try c.decodeIfPresent(String.self, forKey: .publicWssUrl)
+        self.hevcDirectUrl = try c.decodeIfPresent(String.self, forKey: .hevcDirectUrl)
+        self.hevcTailscaleUrl = try c.decodeIfPresent(String.self, forKey: .hevcTailscaleUrl)
         self.port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 9480
         self.deviceCode = DeviceIDHelper.normalize(try c.decodeIfPresent(String.self, forKey: .deviceCode) ?? "")
         self.pin = try c.decodeIfPresent(String.self, forKey: .pin) ?? ""
@@ -164,8 +177,6 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
         return URL(string: "\(scheme)://\(trimmed):\(port)/ws")
     }
 
-    /// Parses `lapduo://pair?id=518392746&host=192.168.1.8&port=9480&pin=...&token=...&wss=...`
-    /// or a bare 9-digit ID string or JSON payload.
     public static func parse(qrString: String) -> HostPairingPayload? {
         let raw = qrString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
@@ -196,6 +207,7 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
             let pin = q["pin"] ?? ""
             let token = q["token"]
             let wss = q["wss"]
+            let hevc = q["hevc"]
             let name = q["name"] ?? (code.count == 9 ? "电脑 \(DeviceIDHelper.formatDisplay(code))" : host)
             let ts = q["ts"] ?? q["tailscale"]
             let tls = (q["tls"] == "1" || q["tls"] == "true")
@@ -204,6 +216,7 @@ public struct HostPairingPayload: Codable, Equatable, Identifiable, Sendable {
                 host: host,
                 tailscaleHost: (ts?.isEmpty == false) ? ts : nil,
                 publicWssUrl: (wss?.isEmpty == false) ? wss : nil,
+                hevcDirectUrl: (hevc?.isEmpty == false) ? hevc : nil,
                 port: port,
                 deviceCode: code,
                 pin: pin,
@@ -351,11 +364,19 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         return env
     }
 
-    public static func setStreamConfig(fps: Int, quality: Int, mode: UpperStageMode, monitorId: Int? = nil) -> LapDuoClientEnvelope {
+    /// Sets stream config; pass `wireModeOverride: "hevc_external"` when TailRemote 120fps WebRTC stream is active
+    /// so the Windows Host pauses Python `ImageGrab` capture for 0% duplicate CPU usage.
+    public static func setStreamConfig(
+        fps: Int,
+        quality: Int,
+        mode: UpperStageMode,
+        wireModeOverride: String? = nil,
+        monitorId: Int? = nil
+    ) -> LapDuoClientEnvelope {
         var env = LapDuoClientEnvelope(type: "stream_config")
         env.fps = fps
         env.quality = quality
-        env.mode = mode.rawValue
+        env.mode = wireModeOverride ?? mode.rawValue
         env.monitorId = monitorId
         return env
     }
@@ -391,8 +412,10 @@ public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
     public let ok: Bool?
     public let hostName: String?
     public let deviceCode: String?
-    /// Issued 256-bit persistent trust token so this iPhone Duo never needs a verification code again!
     public let trustedDeviceToken: String?
+    public let hevcDirectUrl: String?
+    public let hevcTailscaleUrl: String?
+    public let hevcCodec: String?
     public let screenWidth: Int?
     public let screenHeight: Int?
     public let monitors: [RemoteMonitorInfo]?
@@ -410,7 +433,7 @@ public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
 // MARK: - Low-Latency Binary Desktop Frame (`LDF1` 20-byte Header + Raw JPEG)
 
 public struct LapDuoBinaryFrame: Equatable, Sendable {
-    public static let magic: [UInt8] = [0x4C, 0x44, 0x46, 0x31] // "LDF1"
+    public static let magic: [UInt8] = [0x4C, 0x44, 0x46, 0x31]
     public static let headerSize = 20
 
     public let screenWidth: Int

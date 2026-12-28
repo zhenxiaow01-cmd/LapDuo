@@ -4,7 +4,6 @@ import Foundation
 // MARK: - 9-Digit Sunlogin-Style Device ID Formatter & Topic Derivation
 
 public enum DeviceIDHelper {
-    /// Extracts pure digits from user input (e.g. `"294 625 781"` -> `"294625781"`).
     public static func normalize(_ raw: String) -> String {
         raw.filter(\.isNumber)
     }
@@ -13,7 +12,6 @@ public enum DeviceIDHelper {
         normalize(raw).count == 9
     }
 
-    /// Formats `"294625781"` into `"294 625 781"` for display and live input formatting.
     public static func formatDisplay(_ raw: String) -> String {
         let digits = String(normalize(raw).prefix(9))
         var groups: [String] = []
@@ -26,7 +24,6 @@ public enum DeviceIDHelper {
         return groups.joined(separator: " ")
     }
 
-    /// Derives an opaque 24-hex topic identifier from the 9-digit Device ID so plaintext IDs never appear on public brokers.
     public static func topicToken(forDeviceID rawID: String) -> String {
         let clean = normalize(rawID)
         let digest = SHA256.hash(data: Data(("lapduo-anywhere-topic-v2:" + clean).utf8))
@@ -46,7 +43,7 @@ public enum DeviceIDHelper {
     }
 }
 
-// MARK: - Encrypted Endpoint Directory Record (Published as Retained Message by Windows Host)
+// MARK: - Encrypted Endpoint Directory Record (with TailRemote 120fps HEVC Stream URLs)
 
 public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
     public let hostName: String
@@ -54,6 +51,10 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
     public let lanPort: Int
     public let tailscaleIp: String?
     public let publicWssUrl: String?
+    /// Optional TailRemote 120fps hardware HEVC Direct LAN/VPN URL (`https://<ip>:7444/?token=...`).
+    public let hevcDirectUrl: String?
+    /// Optional TailRemote 120fps hardware HEVC Tailscale URL (`https://<machine>.ts.net:7443`).
+    public let hevcTailscaleUrl: String?
     public let relayReady: Bool
     public let passwordRequired: Bool
     public let updatedAtEpoch: Int64
@@ -64,6 +65,8 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
         lanPort: Int,
         tailscaleIp: String? = nil,
         publicWssUrl: String? = nil,
+        hevcDirectUrl: String? = nil,
+        hevcTailscaleUrl: String? = nil,
         relayReady: Bool = true,
         passwordRequired: Bool = false,
         updatedAtEpoch: Int64
@@ -73,13 +76,31 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
         self.lanPort = lanPort
         self.tailscaleIp = tailscaleIp
         self.publicWssUrl = publicWssUrl
+        self.hevcDirectUrl = hevcDirectUrl
+        self.hevcTailscaleUrl = hevcTailscaleUrl
         self.relayReady = relayReady
         self.passwordRequired = passwordRequired
         self.updatedAtEpoch = updatedAtEpoch
     }
 
-    /// Encrypts & authenticates JSON record using SHA256-CTR keystream + HMAC-SHA256 keyed by the 9-digit Device ID.
-    /// Cross-language deterministic (12-byte nonce + ciphertext + 16-byte HMAC tag) for zero-dependency Python stdlib parity.
+    enum CodingKeys: String, CodingKey {
+        case hostName, lanIp, lanPort, tailscaleIp, publicWssUrl, hevcDirectUrl, hevcTailscaleUrl, relayReady, passwordRequired, updatedAtEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "Windows PC"
+        self.lanIp = try c.decodeIfPresent(String.self, forKey: .lanIp) ?? ""
+        self.lanPort = try c.decodeIfPresent(Int.self, forKey: .lanPort) ?? 9480
+        self.tailscaleIp = try c.decodeIfPresent(String.self, forKey: .tailscaleIp)
+        self.publicWssUrl = try c.decodeIfPresent(String.self, forKey: .publicWssUrl)
+        self.hevcDirectUrl = try c.decodeIfPresent(String.self, forKey: .hevcDirectUrl)
+        self.hevcTailscaleUrl = try c.decodeIfPresent(String.self, forKey: .hevcTailscaleUrl)
+        self.relayReady = try c.decodeIfPresent(Bool.self, forKey: .relayReady) ?? true
+        self.passwordRequired = try c.decodeIfPresent(Bool.self, forKey: .passwordRequired) ?? false
+        self.updatedAtEpoch = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpoch) ?? 0
+    }
+
     public static func seal(_ record: AnywhereDirectoryRecord, deviceID: String, nonce: Data? = nil) throws -> Data {
         let plain = try JSONEncoder().encode(record)
         let clean = DeviceIDHelper.normalize(deviceID)
@@ -151,7 +172,7 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Minimal Pure-Swift MQTT 3.1.1 Binary Packet Codec (for WSS Relay & Directory Lookup)
+// MARK: - Minimal Pure-Swift MQTT 3.1.1 Binary Packet Codec
 
 public enum MQTTParsedPacket: Equatable, Sendable {
     case connAck(returnCode: UInt8)
@@ -163,7 +184,7 @@ public enum MQTTParsedPacket: Equatable, Sendable {
 
 public enum MQTTWireCodec {
     public static func encodeConnect(clientId: String, keepAliveSeconds: UInt16 = 45) -> Data {
-        var vh = Data([0x00, 0x04, 0x4D, 0x51, 0x54, 0x54, 0x04, 0x02]) // "MQTT", v3.1.1, CleanSession=1
+        var vh = Data([0x00, 0x04, 0x4D, 0x51, 0x54, 0x54, 0x04, 0x02])
         vh.append(UInt8((keepAliveSeconds >> 8) & 0xFF))
         vh.append(UInt8(keepAliveSeconds & 0xFF))
         let cidBytes = Data(clientId.utf8)
@@ -185,7 +206,7 @@ public enum MQTTWireCodec {
         body.append(UInt8((tBytes.count >> 8) & 0xFF))
         body.append(UInt8(tBytes.count & 0xFF))
         body.append(tBytes)
-        body.append(0x00) // QoS 0
+        body.append(0x00)
 
         var pkt = Data([0x82])
         pkt.append(encodeVarLen(body.count))
@@ -201,7 +222,7 @@ public enum MQTTWireCodec {
         body.append(tBytes)
         body.append(payload)
 
-        let headerByte: UInt8 = retain ? 0x31 : 0x30 // QoS 0
+        let headerByte: UInt8 = retain ? 0x31 : 0x30
         var pkt = Data([headerByte])
         pkt.append(encodeVarLen(body.count))
         pkt.append(body)
@@ -224,7 +245,6 @@ public enum MQTTWireCodec {
         return out
     }
 
-    /// Parses one or more concatenated MQTT 3.1.1 packets from a WebSocket binary message buffer.
     public static func decodePackets(from buffer: Data) -> [MQTTParsedPacket] {
         let bytes = [UInt8](buffer)
         var idx = 0
@@ -256,13 +276,13 @@ public enum MQTTWireCodec {
             idx = bodyEnd
 
             switch packetType {
-            case 2: // CONNACK
+            case 2:
                 let rc = (remLen >= 2) ? bytes[bodyStart + 1] : 0xFF
                 results.append(.connAck(returnCode: rc))
-            case 9: // SUBACK
+            case 9:
                 let pid = (remLen >= 2) ? ((UInt16(bytes[bodyStart]) << 8) | UInt16(bytes[bodyStart + 1])) : 0
                 results.append(.subAck(packetId: pid))
-            case 3: // PUBLISH
+            case 3:
                 guard remLen >= 2 else { continue }
                 let tLen = (Int(bytes[bodyStart]) << 8) | Int(bytes[bodyStart + 1])
                 var cursor = bodyStart + 2
@@ -272,7 +292,7 @@ public enum MQTTWireCodec {
                 let qos = (flags >> 1) & 0x03
                 if qos > 0 {
                     guard cursor + 2 <= bodyEnd else { continue }
-                    cursor += 2 // skip packet identifier
+                    cursor += 2
                 }
                 let payload = Data(bytes[cursor..<bodyEnd])
                 results.append(.publish(topic: topic, payload: payload, retain: (flags & 0x01) != 0))

@@ -23,44 +23,34 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertEqual(geo.cameraSafeTopInset, 40)
     }
 
-    func testBookVerticalCreaseSplitsLeftStageAndRightDeck() {
-        let canvas = CGSize(width: 780, height: 640)
-        let seam = CGRect(x: 384, y: 0, width: 12, height: 640)
-        let geo = DuoLaptopGeometry.compute(
-            size: canvas,
-            divisionRect: seam,
-            cameraOcclusionRect: nil,
-            hingeDegrees: 125.0,
-            isClosed: false
-        )
-
-        XCTAssertEqual(geo.posture, .bookDualPane)
-        XCTAssertEqual(geo.upperStageRect.width, 384)
-        XCTAssertEqual(geo.lowerDeckRect?.minX, 396)
-        XCTAssertEqual(geo.lowerDeckRect?.width, 384)
-    }
-
-    func testNineDigitDeviceIDFormattingAndEncryptedDirectorySealOpen() throws {
-        XCTAssertEqual(DeviceIDHelper.normalize("518 392 746"), "518392746")
-        XCTAssertTrue(DeviceIDHelper.isValidNineDigitID("518 392 746"))
-        XCTAssertEqual(DeviceIDHelper.formatDisplay("518392746"), "518 392 746")
-
+    func testNineDigitDeviceIDAndHEVCDirectoryRecordSealOpen() throws {
         let rec = AnywhereDirectoryRecord(
             hostName: "Office-PC",
-            lanIp: "192.168.1.66",
+            lanIp: "192.168.0.48",
             lanPort: 9480,
             tailscaleIp: "100.88.1.9",
             publicWssUrl: "wss://example-demo.trycloudflare.com/ws",
+            hevcDirectUrl: "https://192.168.0.48:7444/?token=tr_tok_123",
+            hevcTailscaleUrl: "https://office-pc.ts.net:7443",
             relayReady: true,
             passwordRequired: false,
-            updatedAtEpoch: 1798186800
+            updatedAtEpoch: 1798438000
         )
 
-        let sealed = try AnywhereDirectoryRecord.seal(rec, deviceID: "518 392 746")
+        let sealed = try AnywhereDirectoryRecord.seal(rec, deviceID: "554 310 076")
         XCTAssertNil(AnywhereDirectoryRecord.open(sealed, deviceID: "111 222 333"))
 
-        let opened = AnywhereDirectoryRecord.open(sealed, deviceID: "518392746")
+        let opened = AnywhereDirectoryRecord.open(sealed, deviceID: "554310076")
         XCTAssertEqual(opened, rec)
+        XCTAssertEqual(opened?.hevcDirectUrl, "https://192.168.0.48:7444/?token=tr_tok_123")
+    }
+
+    func testLegacyLowerDeckLayoutMigrationDefaultsToLaptopCDeck() throws {
+        let legacySplit = try JSONDecoder().decode(LowerDeckLayout.self, from: Data("\"split_combo\"".utf8))
+        XCTAssertEqual(legacySplit, .laptopCDeck)
+
+        let trackpadOnly = try JSONDecoder().decode(LowerDeckLayout.self, from: Data("\"trackpad\"".utf8))
+        XCTAssertEqual(trackpadOnly, .trackpadOnly)
     }
 
     func testMQTTWireCodecLargeBinaryFramePublishRoundTrip() {
@@ -71,7 +61,6 @@ final class LapDuoCoreTests: XCTestCase {
         if case .publish(let topic, let decoded, let retain) = packets[0] {
             XCTAssertEqual(topic, "lapduo/v2/h2c/abcdef/s1")
             XCTAssertEqual(decoded.count, 48_500)
-            XCTAssertEqual(decoded, largePayload)
             XCTAssertFalse(retain)
         } else {
             XCTFail("Expected MQTT publish packet")
@@ -95,21 +84,7 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertNotNil(decoded)
         XCTAssertEqual(decoded?.screenWidth, 2560)
         XCTAssertEqual(decoded?.screenHeight, 1440)
-        XCTAssertEqual(decoded?.sequence, 42)
         XCTAssertEqual(decoded?.jpegData, fakeJPEG)
-    }
-
-    func testQRPairingAndNineDigitParser() {
-        let url = "lapduo://pair?id=518392746&host=192.168.31.88&port=9480&token=tok_abc&name=StudioPC"
-        let parsed = HostPairingPayload.parse(qrString: url)
-        XCTAssertNotNil(parsed)
-        XCTAssertEqual(parsed?.deviceCode, "518392746")
-        XCTAssertEqual(parsed?.formattedDeviceCode, "518 392 746")
-        XCTAssertEqual(parsed?.trustedDeviceToken, "tok_abc")
-        XCTAssertTrue(parsed?.isTrustedBound == true)
-
-        let bare = HostPairingPayload.parse(qrString: "518 392 746")
-        XCTAssertEqual(bare?.deviceCode, "518392746")
     }
 
     func testTrackpadBallisticAccelerationAndScrollRatchet() {

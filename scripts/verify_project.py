@@ -120,9 +120,10 @@ def verify_structure() -> None:
         "App/Session/LapDuoSettingsStore.swift",
         "App/Session/AnywhereRelayTransport.swift",
         "App/Session/RemoteSessionClient.swift",
+        "App/Stage/TailRemoteHEVCStageView.swift",
         "App/Stage/UpperScreenStageView.swift",
         "App/Deck/TapticTrackpadView.swift",
-        "App/Deck/MechanicalKeyboardView.swift",
+        "App/Deck/LaptopCDeckKeyboardView.swift",
         "App/Deck/AIMacroStripView.swift",
         "App/Deck/LowerDeckContainerView.swift",
         "App/Sheets/WindowSwitcherSheet.swift",
@@ -137,6 +138,7 @@ def verify_structure() -> None:
         "host/qr_svg.py",
         "host/host_settings.py",
         "host/mqtt_bridge.py",
+        "host/tailremote_sidecar.py",
         "host/lapduo_host.py",
         "host/start_host.bat",
     ]
@@ -181,24 +183,29 @@ def verify_swift_sources() -> None:
     app_entry = (ROOT / "App/Root/LapDuoApp.swift").read_text(encoding="utf-8")
     check("var body: some Scene" in app_entry, "LapDuoApp.swift must declare `var body: some Scene`")
 
-    # Guarantee UpperScreenStageView is 100% unobstructed (zero floating buttons / toolbars)
-    upper_src = (ROOT / "App/Stage/UpperScreenStageView.swift").read_text(encoding="utf-8")
-    upper_clean = strip_swift_strings_and_comments(upper_src)
-    check("Button" not in upper_clean, "UpperScreenStageView must contain ZERO Button controls (100% unobstructed upper display)")
-    check(".toolbar" not in upper_clean, "UpperScreenStageView must contain ZERO toolbars")
+    # Guarantee UpperScreenStageView & TailRemoteHEVCStageView are 100% unobstructed (zero floating buttons / toolbars)
+    for stage_rel in ("App/Stage/UpperScreenStageView.swift", "App/Stage/TailRemoteHEVCStageView.swift"):
+        upper_src = (ROOT / stage_rel).read_text(encoding="utf-8")
+        upper_clean = strip_swift_strings_and_comments(upper_src)
+        check("Button" not in upper_clean, f"{stage_rel} must contain ZERO Button controls (100% unobstructed upper display)")
+        check(".toolbar" not in upper_clean, f"{stage_rel} must contain ZERO toolbars")
 
 
 def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "1.1.0"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "1.2.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "1.1.0", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v1.1.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "1.2.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v1.2.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+
+    import tailremote_sidecar
+    redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")
+    check("SECRET99" not in (redacted or ""), "tailremote_sidecar must redact short tokens")
 
     wf = (ROOT / ".github/workflows/build-ipa.yml").read_text(encoding="utf-8")
     check("runs-on: xcode-27" in wf, "Workflow must use xcode-27 runner")

@@ -1,21 +1,21 @@
 {
   "name": "折本 LapDuo 官方源",
   "identifier": "com.lapduo.source",
-  "subtitle": "iPhone Duo 半折叠远程掌上笔记本 · 9 位识别码随时随地免密远控 · 上屏 100% 零遮挡 · 下屏机械触控座 + AI 快捷宏",
+  "subtitle": "iPhone Duo 半折叠远程掌上笔记本 · 120fps 硬件高刷双引擎 · 9 位识别码免密远控 · MacBook 真笔记本 C 面",
   "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
   "apps": [
     {
       "name": "折本",
       "bundleIdentifier": "com.lapduo.remote",
       "developerName": "LapDuo",
-      "version": "1.1.0",
-      "versionDate": "2026-12-25",
-      "versionDescription": "v1.1.0 固定 9 位本机识别码 + 随时随地免密远控大升级：1) 新增向日葵式『9 位永久本机识别码（如 518 392 746）』，无需再记 IP 与端口；2) 彻底告别每次输入动态验证码——支持『免密码直连』或『长期固定密码』，且手机首次连接后自动签发永久信任设备令牌，生成『我的常驻电脑』卡片，以后在外随时点一下卡片零输码秒进远程桌面；3) 新增『局域网直连 + Cloudflare 高速公网隧道 + 5G 异地中继』三通道自动穿透，在外用 5G 流量也能随时随地远程接管电脑与反重力 Antigravity。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.1.0/LapDuo-unsigned.ipa",
-      "localizedDescription": "参考向日葵远程桌面、专为 iPhone Duo 折叠屏打造的随时随地远程掌上笔记本：9 位固定识别码免每次验证码直连，上半屏 100% 零遮挡远程画面/终端，下半屏 Taptic 机械触控板 + 全能键盘 + AI 快捷宏按键栏。",
+      "version": "1.2.0",
+      "versionDate": "2026-12-28",
+      "versionDescription": "v1.2.0 120fps 硬件高刷双引擎 + 真笔记本 C 面大改版：1) 上半屏接入 TailRemote 硬件编码 WebRTC 高刷引擎（局域网/Tailscale 自动走 60–120fps 显卡硬解画面流并暂停 Python 抓屏零额外开销，外出 5G 流量无感回退异地中继），全自动剥离一切网页按钮保持上屏 100% 零遮挡；2) 下半屏彻底去臃肿重构为『真笔记本 C 面』——顶部压缩为单行极简 AI TouchBar，中上部为 5 行标准笔记本错位全键位键盘（含独立 1-0 数字上标行、Fn 原位切 F1-F12、中/语音一键速发），下部为 MacBook 式居中 76% 宽度一体式无字 Force-Touch 触控板 + 左右防误触掌托。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.2.0/LapDuo-unsigned.ipa",
+      "localizedDescription": "专为 iPhone Duo 半折叠形态打造的远程掌上笔记本：9 位永久本机识别码免每次验证码直连，上半屏 100% 零遮挡 120fps 硬件高刷桌面/远程终端，下半屏真笔记本 C 面全键位键盘 + MacBook 式一体触控板 + 顶部单行 AI TouchBar。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
       "tintColor": "FF8A00",
-      "size": 759926
+      "size": 775000
     }
   ]
 }

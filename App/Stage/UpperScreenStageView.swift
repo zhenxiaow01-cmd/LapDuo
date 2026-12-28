@@ -2,7 +2,7 @@ import LapDuoCore
 import SwiftUI
 
 /// Upper Half of iPhone Duo in Half-Fold Laptop Mode:
-/// Strictly 100% unobstructed remote PC desktop or live remote terminal.
+/// Strictly 100% unobstructed remote PC desktop (120fps Hardware WebRTC HEVC engine + LDF1 seamless fallback) or live terminal.
 /// ZERO floating toolbars, ZERO status badges, ZERO overlay chrome — all controls live on the lower deck!
 struct UpperScreenStageView: View {
     @ObservedObject var session: RemoteSessionClient
@@ -24,7 +24,7 @@ struct UpperScreenStageView: View {
         .clipped()
     }
 
-    // MARK: - 100% Unobstructed Remote Desktop Stage
+    // MARK: - 100% Unobstructed Dual-Engine Remote Desktop Stage
 
     private var desktopCanvas: some View {
         GeometryReader { geo in
@@ -32,7 +32,6 @@ struct UpperScreenStageView: View {
             let effectiveZoom = min(4.0, max(1.0, session.zoomScale * pinchMagnification))
             let fittedRect = Self.aspectFitRect(content: session.remoteScreenSize, in: containerSize)
 
-            // Smart cursor-follow camera offset when zoomed in (> 1.02x)
             let panOffset: CGSize = {
                 guard effectiveZoom > 1.02 else { return .zero }
                 let maxPanX = (fittedRect.width * (effectiveZoom - 1.0)) * 0.5
@@ -46,12 +45,30 @@ struct UpperScreenStageView: View {
             }()
 
             ZStack {
-                if let frame = session.currentFrameImage {
+                if session.currentFrameImage != nil || session.activeHEVCURL != nil {
                     ZStack(alignment: .topLeading) {
-                        Image(uiImage: frame)
-                            .resizable()
-                            .interpolation(.high)
+                        // Base layer: LDF1 fallback frame (instant first frame while WebRTC negotiates, or 5G Relay active)
+                        if let frame = session.currentFrameImage, !session.isHEVCPlaying {
+                            Image(uiImage: frame)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: fittedRect.width, height: fittedRect.height)
+                        }
+
+                        // Turbo layer: TailRemote 60-120fps Hardware WebRTC HEVC/H.264 stream
+                        if let hevcURL = session.activeHEVCURL {
+                            TailRemoteHEVCStageView(
+                                streamURL: hevcURL,
+                                onPlaying: { fps, w, h in
+                                    session.notifyHEVCStreamPlaying(fps: fps, width: w, height: h)
+                                },
+                                onFallbackRequired: {
+                                    session.fallbackFromHEVCToLDF1()
+                                }
+                            )
                             .frame(width: fittedRect.width, height: fittedRect.height)
+                            .opacity(session.isHEVCPlaying ? 1.0 : 0.01)
+                        }
 
                         // Precision high-contrast vector remote cursor overlay
                         RemoteCursorVectorShape()
@@ -77,7 +94,7 @@ struct UpperScreenStageView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .tint(LapDuoTheme.amber)
-                        Text("正在同步远程桌面画面...")
+                        Text("正在同步高刷远程桌面画面...")
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .foregroundStyle(LapDuoTheme.textSecondary)
                     }
@@ -174,7 +191,6 @@ struct UpperScreenStageView: View {
     }
 }
 
-/// Crisp desktop pointer arrow shape.
 private struct RemoteCursorVectorShape: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()

@@ -1,10 +1,10 @@
 import LapDuoCore
 import SwiftUI
 
-/// Full Lower Foldable Display assembly:
-/// - Top Row (hugging fold crease): AI Shortcut Macro Strip + Compact Console Rail + Chinese/Voice Direct-Inject Bar
-/// - Main Body: Taptic Mechanical Trackpad / Split Trackpad+Keyboard / Full 68-Key Mechanical Keyboard
-/// - Bottom Status Toast (strictly confined to Lower Deck so Upper Screen remains 100% unobstructed)
+/// Unibody Space-Black MacBook C-Deck Lower Display:
+/// - Top `30pt`: Single-row OLED AI TouchBar
+/// - Default `.laptopCDeck`: Upper `55%` recessed 5-row ANSI Laptop Keyboard + Lower `45%` centered MacBook Force-Touch Trackpad & Palmrests
+/// - Optional `.trackpadOnly`: Full-area unibody glass trackpad when keyboard is collapsed
 struct LowerDeckContainerView: View {
     @ObservedObject var session: RemoteSessionClient
     @ObservedObject var settings: LapDuoSettingsStore
@@ -14,80 +14,71 @@ struct LowerDeckContainerView: View {
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
 
+    @State private var showDictationOverlay = false
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            LapDuoTheme.deckBg
+            // Brushed Space-Black aluminum unibody chassis color
+            Color(red: 0.058, green: 0.062, blue: 0.072)
 
-            VStack(spacing: 7) {
+            VStack(spacing: 5) {
                 AIMacroStripView(
                     session: session,
                     settings: settings,
                     posture: posture,
                     hingeDegrees: hingeDegrees,
+                    showDictationOverlay: $showDictationOverlay,
                     onOpenWindowSwitcher: onOpenWindowSwitcher,
                     onOpenMacroEditor: onOpenMacroEditor
                 )
 
-                deckWorkspace
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .padding(.top, 7)
-            .padding(.horizontal, 9)
-            .padding(.bottom, 8)
+                GeometryReader { geo in
+                    switch session.deckLayout {
+                    case .laptopCDeck:
+                        let spacing: CGFloat = 6
+                        let kbHeight = floor((geo.size.height - spacing) * 0.55)
+                        let padHeight = max(72, geo.size.height - spacing - kbHeight)
 
-            if let toast = session.statusToast {
-                Text(toast)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(LapDuoTheme.amber))
-                    .padding(.bottom, 12)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .allowsHitTesting(false)
-            }
-        }
-    }
+                        VStack(spacing: spacing) {
+                            LaptopCDeckKeyboardView(
+                                session: session,
+                                showDictationOverlay: $showDictationOverlay
+                            )
+                            .frame(width: geo.size.width, height: kbHeight)
 
-    @ViewBuilder
-    private var deckWorkspace: some View {
-        switch session.deckLayout {
-        case .trackpad:
-            TapticTrackpadView(
-                session: session,
-                sensitivity: settings.trackpadSensitivity,
-                compactMode: false
-            )
+                            TapticTrackpadView(
+                                session: session,
+                                sensitivity: settings.trackpadSensitivity,
+                                expandedFullDeck: false
+                            )
+                            .frame(width: geo.size.width, height: padHeight)
+                        }
 
-        case .splitCombo:
-            GeometryReader { geo in
-                let isWide = geo.size.width >= 520
-                if isWide {
-                    HStack(spacing: 8) {
-                        MechanicalKeyboardView(session: session, compactWidth: true)
-                            .frame(width: floor(geo.size.width * 0.58))
+                    case .trackpadOnly:
                         TapticTrackpadView(
                             session: session,
                             sensitivity: settings.trackpadSensitivity,
-                            compactMode: true
+                            expandedFullDeck: true
                         )
-                    }
-                } else {
-                    VStack(spacing: 6) {
-                        TapticTrackpadView(
-                            session: session,
-                            sensitivity: settings.trackpadSensitivity,
-                            compactMode: true
-                        )
-                        .frame(height: max(105, floor(geo.size.height * 0.42)))
-
-                        MechanicalKeyboardView(session: session, compactWidth: true)
+                        .frame(width: geo.size.width, height: geo.size.height)
                     }
                 }
             }
+            .padding(.top, 5)
+            .padding(.horizontal, 7)
+            .padding(.bottom, 6)
 
-        case .keyboard:
-            MechanicalKeyboardView(session: session, compactWidth: false)
+            if let toast = session.statusToast {
+                Text(toast)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.black)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(LapDuoTheme.amber))
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .allowsHitTesting(false)
+            }
         }
     }
 }

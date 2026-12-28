@@ -2,17 +2,18 @@ import LapDuoCore
 import SwiftUI
 import UIKit
 
-/// Native UIKit multi-touch trackpad surface embedded in the lower half of iPhone Duo:
+/// Native UIKit multi-touch MacBook Force-Touch surface:
 /// - 1-finger move -> velocity-accelerated cursor motion (`TrackpadKinematics`)
-/// - 1-finger tap  -> Left click + crisp Taptic micro-switch snap
-/// - 2-finger tap  -> Right click + dual-detent Taptic pulse
-/// - 2-finger drag -> Smooth 2D scroll + ratchet wheel Taptic ticks
+/// - 1-finger tap  -> Left click (or bottom-right corner tap -> Secondary Right click, just like MacBook!)
+/// - 2-finger tap  -> Right click + dual-detent Taptic snap
+/// - 2-finger drag (or invisible right-edge 22pt single-finger slide) -> Smooth scroll + ratchet wheel Taptic ticks
 struct MultiTouchTrackpadRepresentable: UIViewRepresentable {
     var sensitivity: Double
     var onMoveDelta: (Double, Double) -> Void
     var onLeftClick: () -> Void
     var onRightClick: () -> Void
     var onScrollDelta: (Double, Double) -> Void
+    var onEdgeScrollActiveChanged: (Bool) -> Void
 
     func makeUIView(context: Context) -> TrackpadTouchUIView {
         let view = TrackpadTouchUIView()
@@ -32,30 +33,39 @@ struct MultiTouchTrackpadRepresentable: UIViewRepresentable {
         view.onLeftClick = onLeftClick
         view.onRightClick = onRightClick
         view.onScrollDelta = onScrollDelta
+        view.onEdgeScrollActiveChanged = onEdgeScrollActiveChanged
     }
 }
 
 final class TrackpadTouchUIView: UIView {
-    var kinematics = TrackpadKinematics(sensitivity: 1.15, scrollStepPoints: 14.0, leftEdgeSystemGuardPoints: 24.0)
-    var ratchet = ScrollRatchetAccumulator(stepPoints: 14.0)
+    var kinematics = TrackpadKinematics(sensitivity: 1.15, scrollStepPoints: 14.0, leftEdgeSystemGuardPoints: 16.0)
+    var ratchet = ScrollRatchetAccumulator(stepPoints: 13.5)
 
     var onMoveDelta: ((Double, Double) -> Void)?
     var onLeftClick: (() -> Void)?
     var onRightClick: (() -> Void)?
     var onScrollDelta: ((Double, Double) -> Void)?
+    var onEdgeScrollActiveChanged: ((Bool) -> Void)?
 
     private var activeTouches: Set<UITouch> = []
     private var maxSimultaneousTouches: Int = 0
     private var touchBeganTimestamp: TimeInterval = 0
+    private var startPoint: CGPoint = .zero
     private var totalMovementPoints: CGFloat = 0
     private var lastCentroid: CGPoint = .zero
     private var lastMoveTimestamp: TimeInterval = 0
     private var isBlockedByLeftEdgeGuard = false
+    private var isRightEdgeSingleFingerScroll = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if activeTouches.isEmpty, let first = touches.first {
             let loc = first.location(in: self)
+            startPoint = loc
             isBlockedByLeftEdgeGuard = kinematics.isInsideLeftEdgeGuard(startX: loc.x)
+            isRightEdgeSingleFingerScroll = (bounds.width > 80) && (loc.x >= bounds.width - 22)
+            if isRightEdgeSingleFingerScroll {
+                onEdgeScrollActiveChanged?(true)
+            }
             touchBeganTimestamp = first.timestamp
             lastMoveTimestamp = first.timestamp
             totalMovementPoints = 0
@@ -64,6 +74,10 @@ final class TrackpadTouchUIView: UIView {
         }
         activeTouches.formUnion(touches)
         maxSimultaneousTouches = max(maxSimultaneousTouches, activeTouches.count)
+        if maxSimultaneousTouches >= 2 && isRightEdgeSingleFingerScroll {
+            isRightEdgeSingleFingerScroll = false
+            onEdgeScrollActiveChanged?(false)
+        }
         lastCentroid = computeCentroid()
     }
 
@@ -83,15 +97,15 @@ final class TrackpadTouchUIView: UIView {
         lastCentroid = current
         totalMovementPoints += hypot(rawDX, rawDY)
 
-        if activeTouches.count >= 2 {
-            // Two-finger smooth scroll + discrete haptic wheel detents
+        if activeTouches.count >= 2 || isRightEdgeSingleFingerScroll {
             let ticks = ratchet.consume(dx: rawDX, dy: rawDY)
             if ticks.ticksX != 0 || ticks.ticksY != 0 {
                 Task { @MainActor in
                     TapticEngineManager.shared.scrollWheelTick()
                 }
             }
-            onScrollDelta?(Double(rawDX) * 2.2, Double(rawDY) * 2.4)
+            let xDelta = isRightEdgeSingleFingerScroll ? 0.0 : Double(rawDX) * 2.2
+            onScrollDelta?(xDelta, Double(rawDY) * 2.5)
         } else {
             let vec = kinematics.acceleratedDelta(rawDX: rawDX, rawDY: rawDY, dtSeconds: dt)
             onMoveDelta?(Double(vec.dx), Double(vec.dy))
@@ -103,9 +117,15 @@ final class TrackpadTouchUIView: UIView {
         activeTouches.subtract(touches)
 
         if activeTouches.isEmpty {
+            if isRightEdgeSingleFingerScroll {
+                isRightEdgeSingleFingerScroll = false
+                onEdgeScrollActiveChanged?(false)
+            }
             let elapsed = endTime - touchBeganTimestamp
             if !isBlockedByLeftEdgeGuard && elapsed < 0.25 && totalMovementPoints < 11.0 {
-                if maxSimultaneousTouches >= 2 {
+                // MacBook secondary-click corner: bottom-right 22% width x 28% height
+                let inBottomRightCorner = (startPoint.x >= bounds.width * 0.78) && (startPoint.y >= bounds.height * 0.72)
+                if maxSimultaneousTouches >= 2 || inBottomRightCorner {
                     Task { @MainActor in
                         TapticEngineManager.shared.rightClickDetent()
                     }
@@ -128,6 +148,10 @@ final class TrackpadTouchUIView: UIView {
         activeTouches.removeAll()
         maxSimultaneousTouches = 0
         isBlockedByLeftEdgeGuard = false
+        if isRightEdgeSingleFingerScroll {
+            isRightEdgeSingleFingerScroll = false
+            onEdgeScrollActiveChanged?(false)
+        }
     }
 
     private func computeCentroid() -> CGPoint {
@@ -144,44 +168,66 @@ final class TrackpadTouchUIView: UIView {
     }
 }
 
-/// Complete CNC Glass Taptic Trackpad assembly with:
-/// 1. Multi-touch precision surface
-/// 2. Right-edge knurled ratchet scroll wheel strip
-/// 3. Physical micro-switch Left / Drag-Lock / Right click bar
+/// MacBook Pro Unibody Force-Touch Trackpad + Brushed Palmrest Flanks:
+/// - Zero cluttered text watermarks, zero bulky button bars, zero thick orange scroll boxes.
+/// - Centered `76%` glass trackpad in Laptop C-Deck mode (or `94%` in Trackpad-Only mode), flanked by palm-rejection rests.
+/// - Subtle flush Drag-Lock sensor tucked cleanly into the left palmrest.
 struct TapticTrackpadView: View {
     @ObservedObject var session: RemoteSessionClient
     let sensitivity: Double
-    var compactMode: Bool = false
+    var expandedFullDeck: Bool = false
 
-    @State private var wheelRatchet = ScrollRatchetAccumulator(stepPoints: 13.0)
-    @State private var lastWheelY: CGFloat?
-    @State private var isLeftPressed = false
-    @State private var isRightPressed = false
+    @State private var isEdgeScrolling = false
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                // Main multi-touch trackpad glass plate
+        GeometryReader { geo in
+            let padWidthRatio: CGFloat = expandedFullDeck ? 0.94 : 0.76
+            let padW = floor(geo.size.width * padWidthRatio)
+            let sideMarginW = max(18, floor((geo.size.width - padW) * 0.5))
+
+            HStack(spacing: 0) {
+                // Left MacBook Palmrest (with flush minimal Drag-Lock dot)
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LapDuoTheme.trackpadSurface)
+                    Color.clear
+                    Button {
+                        session.toggleDragLock()
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: session.isDragLocked ? "lock.fill" : "hand.draw")
+                                .font(.system(size: 11, weight: .semibold))
+                            if sideMarginW >= 44 {
+                                Text(session.isDragLocked ? "锁定" : "拖拽")
+                                    .font(.system(size: 9, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(session.isDragLocked ? Color.black : LapDuoTheme.textMuted)
+                        .frame(width: min(42, sideMarginW - 6), height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(session.isDragLocked ? LapDuoTheme.amber : Color.white.opacity(0.035))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(width: sideMarginW)
+
+                // Center Unibody Force-Touch Glass Trackpad (100% pure, zero text clutter!)
+                ZStack(alignment: .trailing) {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(red: 0.068, green: 0.073, blue: 0.086))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(LapDuoTheme.borderSubtle, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.085), lineWidth: 0.8)
                         )
 
-                    // Subtle CNC crosshair & gesture legend watermark
-                    VStack(spacing: 4) {
-                        Image(systemName: "hand.point.up.braille")
-                            .font(.system(size: compactMode ? 15 : 18, weight: .light))
-                            .foregroundStyle(LapDuoTheme.textMuted.opacity(0.45))
-                        if !compactMode {
-                            Text("单指移动/轻点左键 · 双指轻点右键 · 双指或右侧滚轮滑动")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(LapDuoTheme.textMuted.opacity(0.55))
-                        }
+                    // Subtle 1.5pt hairline glow ONLY while actively scrolling on the invisible right rim
+                    if isEdgeScrolling {
+                        Capsule()
+                            .fill(LapDuoTheme.amber.opacity(0.8))
+                            .frame(width: 2, height: max(24, geo.size.height * 0.48))
+                            .padding(.trailing, 4)
+                            .allowsHitTesting(false)
                     }
-                    .allowsHitTesting(false)
 
                     MultiTouchTrackpadRepresentable(
                         sensitivity: sensitivity,
@@ -196,170 +242,20 @@ struct TapticTrackpadView: View {
                         },
                         onScrollDelta: { dx, dy in
                             session.sendScroll(dx: dx, dy: -dy)
-                        }
-                    )
-                }
-
-                // Dedicated right-edge knurled mechanical scroll wheel strip
-                knurledScrollWheelStrip
-                    .frame(width: compactMode ? 30 : 36)
-            }
-
-            // Bottom micro-switch physical click buttons
-            microSwitchBar
-                .frame(height: compactMode ? 34 : 38)
-        }
-    }
-
-    private var knurledScrollWheelStrip: some View {
-        GeometryReader { geo in
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(LapDuoTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(lastWheelY != nil ? LapDuoTheme.amber.opacity(0.65) : LapDuoTheme.borderSubtle, lineWidth: 1)
-                    )
-
-                VStack(spacing: 6) {
-                    ForEach(0..<max(6, Int(geo.size.height / 14)), id: \.self) { _ in
-                        Capsule()
-                            .fill(lastWheelY != nil ? LapDuoTheme.amber.opacity(0.75) : Color.white.opacity(0.14))
-                            .frame(width: 14, height: 2)
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        let currentY = value.location.y
-                        if let prev = lastWheelY {
-                            let dy = currentY - prev
-                            let ticks = wheelRatchet.consume(dx: 0, dy: dy)
-                            if ticks.ticksY != 0 {
-                                TapticEngineManager.shared.scrollWheelTick()
+                        },
+                        onEdgeScrollActiveChanged: { active in
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                isEdgeScrolling = active
                             }
-                            session.sendScroll(dx: 0, dy: -Double(dy) * 2.6)
                         }
-                        lastWheelY = currentY
-                    }
-                    .onEnded { _ in
-                        lastWheelY = nil
-                        wheelRatchet.reset()
-                    }
-            )
-        }
-    }
-
-    private var microSwitchBar: some View {
-        HStack(spacing: 6) {
-            // Left Micro-Switch
-            microSwitchButton(
-                title: "左键",
-                subtitle: "双击可连点",
-                isPressed: $isLeftPressed,
-                isHighlighted: false,
-                onPressDown: {
-                    TapticEngineManager.shared.trackpadPressDown()
-                },
-                onRelease: {
-                    TapticEngineManager.shared.trackpadReleaseUp()
-                    session.sendMouseButton(.left, action: .click)
-                },
-                onDoubleTap: {
-                    TapticEngineManager.shared.rightClickDetent()
-                    session.sendMouseButton(.left, action: .doubleClick)
+                    )
                 }
-            )
+                .frame(width: padW, height: geo.size.height)
 
-            // Drag Lock Center Toggle (for window dragging / code text selection)
-            Button {
-                session.toggleDragLock()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: session.isDragLocked ? "lock.fill" : "hand.draw")
-                        .font(.system(size: 11, weight: .semibold))
-                    if !compactMode {
-                        Text(session.isDragLocked ? "拖拽中" : "拖拽锁")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(session.isDragLocked ? Color.black : LapDuoTheme.textSecondary)
-                .frame(width: compactMode ? 44 : 82)
-                .frame(maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(session.isDragLocked ? LapDuoTheme.amber : LapDuoTheme.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(LapDuoTheme.borderSubtle, lineWidth: 1)
-                )
+                // Right MacBook Palmrest (rejects right thumb palm touches while typing)
+                Color.clear
+                    .frame(width: max(0, geo.size.width - padW - sideMarginW))
             }
-            .buttonStyle(.plain)
-
-            // Right Micro-Switch
-            microSwitchButton(
-                title: "右键",
-                subtitle: "",
-                isPressed: $isRightPressed,
-                isHighlighted: false,
-                onPressDown: {
-                    TapticEngineManager.shared.rightClickDetent()
-                },
-                onRelease: {
-                    TapticEngineManager.shared.trackpadReleaseUp()
-                    session.sendMouseButton(.right, action: .click)
-                },
-                onDoubleTap: nil
-            )
         }
-    }
-
-    private func microSwitchButton(
-        title: String,
-        subtitle: String,
-        isPressed: Binding<Bool>,
-        isHighlighted: Bool,
-        onPressDown: @escaping () -> Void,
-        onRelease: @escaping () -> Void,
-        onDoubleTap: (() -> Void)?
-    ) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isPressed.wrappedValue ? LapDuoTheme.keycapPressed : LapDuoTheme.keycap)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isHighlighted ? LapDuoTheme.amber : LapDuoTheme.borderSubtle, lineWidth: 1)
-                )
-
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(LapDuoTheme.textPrimary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .scaleEffect(isPressed.wrappedValue ? 0.98 : 1.0)
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                onDoubleTap?()
-            }
-        )
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !isPressed.wrappedValue {
-                        isPressed.wrappedValue = true
-                        onPressDown()
-                    }
-                }
-                .onEnded { _ in
-                    if isPressed.wrappedValue {
-                        isPressed.wrappedValue = false
-                        onRelease()
-                    }
-                }
-        )
     }
 }
