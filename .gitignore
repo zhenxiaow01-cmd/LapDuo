@@ -13,6 +13,7 @@ output/
 __pycache__/
 *.py[cod]
 host/host_config.json
+host/lapduo_host.log*
 host/bin/
 desktop/build/
 dist/
