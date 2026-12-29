@@ -674,10 +674,10 @@ class LapDuoHostServer:
         loop = asyncio.get_running_loop()
 
         def on_p2p_json(obj: dict) -> None:
-            asyncio.run_coroutine_threadsafe(self._handle_p2p_control(session_id, obj), loop)
+            loop.create_task(self._handle_p2p_control(session_id, obj))
 
         def on_p2p_disconnect(_reason: str) -> None:
-            asyncio.run_coroutine_threadsafe(self._close_p2p_session(session_id), loop)
+            loop.create_task(self._close_p2p_session(session_id))
 
         ep = UDPP2PEndpoint(
             is_host=True,
@@ -758,6 +758,7 @@ class LapDuoHostServer:
             tok = str(msg.get("deviceToken") or "").strip()
             if self.settings.verify_credentials(pw, tok):
                 ps.authenticated = True
+                print(f"  [UDP P2P 鉴权通过] session={session_id} client={msg.get('deviceName', 'unknown')} peer={ps.endpoint.peer_addr}", flush=True)
                 caps = {str(c).lower() for c in (msg.get("capabilities") or [])}
                 ps.use_ldf2 = "ldf2_tiles" in caps
                 ps.flow.supports_ack = "frame_ack" in caps

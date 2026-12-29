@@ -419,6 +419,22 @@ class UDPP2PEndpoint:
 
         if self.connected_event.is_set() and not self.closed:
             self._last_rx_ts = time.monotonic()
+            # Send a short confirmation burst (PROBE_ACK + KEEPALIVE) so peer never misses our ACK
+            if self._transport and self.peer_addr and self._aead:
+                for delay_s in (0.0, 0.08, 0.20):
+                    if delay_s > 0:
+                        await asyncio.sleep(delay_s)
+                    if self.closed or not self._transport or not self.peer_addr:
+                        break
+                    a_seq = self._next_seq()
+                    a_tok = make_probe_token(self._punch_key, self.session_tag, PTYPE_PROBE_ACK, a_seq)
+                    a_pkt = pack_outer_header(PTYPE_PROBE_ACK, 0, a_seq, self.session_tag) + a_tok
+                    ka_pkt = seal_packet(self._aead, self.is_host, PTYPE_KEEPALIVE, 0, self._next_seq(), self.session_tag, b"")
+                    try:
+                        self._transport.sendto(a_pkt, self.peer_addr)
+                        self._transport.sendto(ka_pkt, self.peer_addr)
+                    except Exception:
+                        pass
             self._bg_tasks.append(asyncio.create_task(self._maintenance_loop()))
             return True
         return False
@@ -518,8 +534,25 @@ class UDPP2PEndpoint:
                     except Exception:
                         pass
             if ptype == PTYPE_PROBE_ACK:
+                was_connected = self.connected_event.is_set()
                 self.peer_addr = addr
                 self.connected_event.set()
+                # Critical symmetric confirmation: when peer replies PROBE_ACK to our PROBE,
+                # immediately send PROBE_ACK + encrypted KEEPALIVE back so peer also confirms!
+                if not was_connected and self._transport:
+                    ack_seq = self._next_seq()
+                    ack_tok = make_probe_token(self._punch_key, self.session_tag, PTYPE_PROBE_ACK, ack_seq)
+                    ack_pkt = pack_outer_header(PTYPE_PROBE_ACK, 0, ack_seq, self.session_tag) + ack_tok
+                    try:
+                        self._transport.sendto(ack_pkt, addr)
+                    except Exception:
+                        pass
+                    if self._aead:
+                        ka = seal_packet(self._aead, self.is_host, PTYPE_KEEPALIVE, 0, self._next_seq(), self.session_tag, b"")
+                        try:
+                            self._transport.sendto(ka, addr)
+                        except Exception:
+                            pass
             return
 
         # 3. Encrypted data packets
