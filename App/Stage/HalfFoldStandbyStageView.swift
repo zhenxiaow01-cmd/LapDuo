@@ -151,7 +151,7 @@ struct HalfFoldStandbyStageView: View {
                 Spacer()
 
                 if !isConnecting && activeHost != nil {
-                    Text("[ 按右下角发光电源键或轻触触控板立即解锁进入桌面 ]")
+                    Text("[ 按右上角发光电源键或轻触触控板立即解锁进入桌面 ]")
                         .font(.system(size: 10.5, weight: .regular, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.7))
                         .padding(.bottom, 14)

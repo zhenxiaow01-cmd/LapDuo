@@ -28,8 +28,14 @@ struct LapDuoRootView: View {
                 forceLaptopSplit: settings.forceLaptopSplit,
                 preferLaptopSplitWhenFlat: settings.preferLaptopSplitWhenFlat
             )
+            // Only enter Half-Fold Standby when the phone hinge is ACTUALLY physically bent (~65°–142°).
+            // At 180° flat unfolded (or cover/nil hinge), ALWAYS launch into the photorealistic studio laptop (`ConnectionHubView`)!
+            let physicallyHalfFolded: Bool = {
+                guard let deg = hingeDegrees else { return false }
+                return deg >= 65.0 && deg <= 142.0
+            }()
             let isHalfFoldStandby = !session.state.isActive
-                && layout.posture == .laptopHalfFold
+                && physicallyHalfFolded
                 && layout.lowerDeckRect != nil
             let useDarkStatusChrome = session.state.isActive || isHalfFoldStandby || isConnectingState
 
