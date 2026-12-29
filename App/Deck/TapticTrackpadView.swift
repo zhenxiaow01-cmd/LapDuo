@@ -211,19 +211,19 @@ struct TapticTrackpadView: View {
                 }
                 .frame(width: sideMarginW)
 
-                // Center Unibody Force-Touch Glass Trackpad (100% pure, zero text clutter!)
+                // Center Unibody Force-Touch Glass Trackpad (pure neutral graphite #202023)
                 ZStack(alignment: .trailing) {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color(red: 0.068, green: 0.073, blue: 0.086))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LapDuoTheme.trackpadSurface)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.085), lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
                         )
 
                     // Subtle 1.5pt hairline glow ONLY while actively scrolling on the invisible right rim
                     if isEdgeScrolling {
                         Capsule()
-                            .fill(LapDuoTheme.amber.opacity(0.8))
+                            .fill(LapDuoTheme.emerald.opacity(0.85))
                             .frame(width: 2, height: max(24, geo.size.height * 0.48))
                             .padding(.trailing, 4)
                             .allowsHitTesting(false)

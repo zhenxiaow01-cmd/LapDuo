@@ -48,10 +48,13 @@ final class RemoteSessionClient: ObservableObject {
     @Published var latencyMs: Int = 8
     @Published var statusToast: String?
     @Published var isDragLocked: Bool = false
+    @Published var wakeStepIndex: Int = 0
 
     var onTrustedHostBound: ((HostPairingPayload) -> Void)?
 
     private var activePayload: HostPairingPayload?
+    private var lastSnapshotSavedAt: TimeInterval = 0
+    private var pendingOnConnectedAction: (() -> Void)?
     private var webSocketTask: URLSessionWebSocketTask?
     private var urlSession: URLSession?
     private var p2pTransport: UDPP2PTransport?
@@ -79,10 +82,25 @@ final class RemoteSessionClient: ObservableObject {
 
     // MARK: - Smart Connection Lifecycle
 
-    func connect(payload: HostPairingPayload, preferTailscale: Bool = false, fps: Int = 24, quality: Int = 70) {
+    func lastSnapshot(for payload: HostPairingPayload) -> UIImage? {
+        let key = payload.hasNineDigitID ? payload.deviceCode : payload.host
+        return LastFrameSnapshotCache.shared.load(forKey: key)
+    }
+
+    func connect(
+        payload: HostPairingPayload,
+        preferTailscale: Bool = false,
+        fps: Int = 24,
+        quality: Int = 70,
+        initialMode: UpperStageMode = .desktop,
+        onConnectedAction: (() -> Void)? = nil
+    ) {
         disconnect(silent: true)
         activePayload = payload
         isSandboxMode = false
+        upperMode = initialMode
+        pendingOnConnectedAction = onConnectedAction
+        wakeStepIndex = 1
         ScreenAwakeGuard.shared.acquire(token: "remote-session")
 
         connectTask = Task { @MainActor [weak self] in
@@ -129,6 +147,7 @@ final class RemoteSessionClient: ObservableObject {
 
             for candidate in candidateRoutes {
                 if Task.isCancelled { return }
+                wakeStepIndex = 2
                 state = .connecting("正在通过\(candidate.label)连接 \(formattedID)...")
                 if await tryDirectWebSocket(
                     url: candidate.url,
@@ -145,12 +164,14 @@ final class RemoteSessionClient: ObservableObject {
 
             // Primary Cross-LAN Path: Native Domestic UDP P2P Hole-Punching (STUN + X25519 + ChaCha20)
             if Task.isCancelled { return }
+            wakeStepIndex = 2
             state = .connecting("正在进行国内 UDP P2P 打洞直连 (\(formattedID))...")
             if await tryUDPP2PConnect(payload: merged, deviceName: deviceName, fps: max(fps, 28), quality: max(quality, 68)) {
                 return
             }
 
             if Task.isCancelled { return }
+            wakeStepIndex = 3
             state = .connecting("P2P 未直通，回退 5G 异地中继 (\(formattedID))...")
             let relay = AnywhereRelayTransport(deviceID: merged.deviceCode)
             let opened = await relay.connect(
@@ -462,8 +483,15 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     func disconnect(silent: Bool = false) {
+        // Persist latest desktop frame before tearing down so launch screen immediately mirrors the real desktop
+        if let frame = currentFrameImage, !isSandboxMode, let p = activePayload {
+            let key = p.hasNineDigitID ? p.deviceCode : p.host
+            LastFrameSnapshotCache.shared.save(frame, forKey: key)
+        }
         connectTask?.cancel()
         connectTask = nil
+        pendingOnConnectedAction = nil
+        wakeStepIndex = 0
         pingTimer?.invalidate()
         pingTimer = nil
         isDragLocked = false
@@ -870,6 +898,7 @@ final class RemoteSessionClient: ObservableObject {
                     remoteScreenSize = CGSize(width: w, height: h)
                 }
                 monitors = env.monitors ?? []
+                wakeStepIndex = 3
                 state = .connected(hostName: host, isSandbox: false)
 
                 let directHEVC = env.hevcDirectUrl ?? activePayload?.hevcDirectUrl
@@ -891,6 +920,13 @@ final class RemoteSessionClient: ObservableObject {
                 }
 
                 send(.listWindows())
+                if let action = pendingOnConnectedAction {
+                    pendingOnConnectedAction = nil
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 240_000_000)
+                        action()
+                    }
+                }
             } else {
                 let msg = env.message ?? "访问码校验未通过"
                 disconnect(silent: true)
@@ -946,6 +982,11 @@ final class RemoteSessionClient: ObservableObject {
             measuredFPS = fpsCounter
             fpsCounter = 0
             lastFPSWindow = now
+        }
+        if !isSandboxMode, now - lastSnapshotSavedAt >= 10.0, let frame = currentFrameImage, let p = activePayload {
+            lastSnapshotSavedAt = now
+            let key = p.hasNineDigitID ? p.deviceCode : p.host
+            LastFrameSnapshotCache.shared.save(frame, forKey: key)
         }
     }
 

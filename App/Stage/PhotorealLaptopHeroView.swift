@@ -1,0 +1,379 @@
+import LapDuoCore
+import SwiftUI
+
+/// Photorealistic CNC Space-Black Studio Laptop Hero with live composited display glass:
+/// - Renders the 2K Hasselblad-grade studio product image (`LaptopHeroPorcelain`) seamlessly feathered into warm porcelain `#EEEFE9`.
+/// - Composites the live lock screen & cached last Windows desktop pixel-perfectly inside the real glass bezel (`24.05%, 14.30%, 51.72%, 52.18%`).
+/// - Supports CoreMotion 3D tilt parallax + finger drag micro-tilt + strict per-part tap affordance:
+///   * Tap real display glass or glowing circular Touch ID sensor -> wakes & zooms seamlessly into live PC desktop!
+///   * Tap keyboard or trackpad areas -> subtle physical haptic & hint (never accidental full-screen wake!).
+struct PhotorealLaptopHeroView: View {
+    let activeHost: HostPairingPayload?
+    let cachedSnapshot: UIImage?
+    let isRemoteLocked: Bool
+    let isWaking: Bool
+    let wakeStatusText: String
+    let hostSwitchTilt: Double
+    let gyroPitch: Double
+    let gyroRoll: Double
+    let isCompactCover: Bool
+
+    var onWakeDesktop: () -> Void
+    var onTapKeyboardSleep: () -> Void
+    var onTapTrackpadSleep: () -> Void
+    var onOpenQRScanner: () -> Void
+    var onFocusNineDigitPair: () -> Void
+
+    @State private var dragYaw: Double = 0
+    @State private var dragPitch: Double = 0
+    @State private var pulseTouchID = false
+
+    var body: some View {
+        GeometryReader { geo in
+            // Preserve exact 4:3 geometry of `LaptopHeroPorcelain`; widen slightly on portrait so laptop fills ~86% visually
+            let rigW = min(geo.size.width * (isCompactCover ? 1.24 : 1.18), geo.size.height * 1.46)
+            let rigH = rigW * 0.75
+
+            let totalYaw = isWaking ? 0.0 : (gyroRoll + dragYaw + hostSwitchTilt)
+            let totalPitch = isWaking ? 0.0 : (-gyroPitch + dragPitch)
+
+            ZStack {
+                ZStack(alignment: .topLeading) {
+                    // 1. Real Studio Hardware Photograph feathered seamlessly into warm porcelain canvas
+                    Image("LaptopHeroPorcelain")
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                        .frame(width: rigW, height: rigH)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .black, location: isWaking ? 0.02 : 0.12),
+                                    .init(color: .black, location: isWaking ? 0.72 : 0.88),
+                                    .init(color: .clear, location: isWaking ? 0.95 : 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .allowsHitTesting(false)
+
+                    // 2. Live Interactive Display Glass (mapped 1:1 to exact measured bezel coordinates)
+                    let scrX = rigW * 0.2405
+                    let scrY = rigH * 0.1430
+                    let scrW = rigW * 0.5172
+                    let scrH = rigH * 0.5218
+
+                    liveDisplaySurface(width: scrW, height: scrH)
+                        .frame(width: scrW, height: scrH)
+                        .clipShape(RoundedRectangle(cornerRadius: max(3, scrW * 0.015), style: .continuous))
+                        .offset(x: scrX, y: scrY)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if activeHost != nil {
+                                TapticEngineManager.shared.trackpadPressDown()
+                                onWakeDesktop()
+                            } else {
+                                onFocusNineDigitPair()
+                            }
+                        }
+
+                    // 3. Breathing Emerald Touch ID Sensor Ring dead-center over the real circular Touch ID key
+                    if activeHost != nil && !isWaking {
+                        Button {
+                            TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                            onWakeDesktop()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.clear)
+                                    .frame(width: 30, height: 30)
+                                Circle()
+                                    .stroke(LapDuoTheme.emerald.opacity(pulseTouchID ? 0.95 : 0.45), lineWidth: 1.5)
+                                    .frame(width: max(10, rigW * 0.019), height: max(10, rigW * 0.019))
+                                    .shadow(color: LapDuoTheme.emerald.opacity(0.85), radius: pulseTouchID ? 6 : 3)
+                                    .scaleEffect(pulseTouchID ? 1.12 : 0.94)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: rigW * 0.7005, y: rigH * 0.6835)
+                        .accessibilityLabel("Touch ID 电源键唤醒电脑")
+                    }
+
+                    // 4. Per-part tactile feedback zones (keyboard & trackpad do NOT accidentally wake!)
+                    if !isWaking {
+                        Color.clear
+                            .frame(width: rigW * 0.41, height: rigH * 0.11)
+                            .contentShape(Rectangle())
+                            .offset(x: rigW * 0.26, y: rigH * 0.64)
+                            .onTapGesture {
+                                TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                                onTapKeyboardSleep()
+                            }
+
+                        Color.clear
+                            .frame(width: rigW * 0.30, height: rigH * 0.11)
+                            .contentShape(Rectangle())
+                            .offset(x: rigW * 0.35, y: rigH * 0.75)
+                            .onTapGesture {
+                                TapticEngineManager.shared.scrollWheelTick()
+                                onTapTrackpadSleep()
+                            }
+                    }
+                }
+                .frame(width: rigW, height: rigH)
+                .rotation3DEffect(
+                    .degrees(totalYaw),
+                    axis: (x: 0, y: 1, z: 0),
+                    perspective: 0.42
+                )
+                .rotation3DEffect(
+                    .degrees(totalPitch),
+                    axis: (x: 1, y: 0, z: 0),
+                    perspective: 0.42
+                )
+                .gesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { val in
+                            guard !isWaking else { return }
+                            let nx = max(-1.0, min(1.0, Double(val.translation.width) / 140.0))
+                            let ny = max(-1.0, min(1.0, Double(val.translation.height) / 140.0))
+                            withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.85)) {
+                                dragYaw = nx * 9.0
+                                dragPitch = -ny * 6.5
+                            }
+                        }
+                        .onEnded { _ in
+                            withAnimation(.spring(response: 0.52, dampingFraction: 0.74)) {
+                                dragYaw = 0
+                                dragPitch = 0
+                            }
+                        }
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                pulseTouchID = true
+            }
+        }
+    }
+
+    // MARK: - Live Screen Glass Content (Standby Lock / First-Boot Pairing / Waking)
+
+    @ViewBuilder
+    private func liveDisplaySurface(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            // Layer 1: Cached Real Windows Desktop (softly blurred in standby, sharpens smoothly on wake!)
+            Group {
+                if let snap = cachedSnapshot {
+                    Image(uiImage: snap)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: width, height: height)
+                        .clipped()
+                } else {
+                    synthesizedWorkstationWallpaper(width: width, height: height)
+                }
+            }
+            .opacity(isRemoteLocked ? 0.16 : 1.0)
+            .blur(radius: isWaking ? 0.6 : 5.0)
+            .scaleEffect(isWaking ? 1.0 : 1.05)
+            .animation(.easeOut(duration: 0.55), value: isWaking)
+            .animation(.easeInOut(duration: 0.35), value: isRemoteLocked)
+
+            // Layer 2: Lock Screen Veil or First-Boot Onboarding inside the real laptop glass
+            if let host = activeHost {
+                VStack(spacing: 0) {
+                    Spacer(minLength: height * 0.14)
+
+                    if isRemoteLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: max(11, width * 0.055), weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.9))
+                            .padding(.bottom, 4)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    }
+
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(Self.clockString(for: context.date))
+                            .font(.system(size: max(22, width * 0.155), weight: .light, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white)
+                            .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 3)
+                    }
+
+                    Text(isRemoteLocked ? "已远程锁定 · \(host.hostName)" : host.hostName)
+                        .font(.system(size: max(8.5, width * 0.032), weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                        .lineLimit(1)
+                        .padding(.top, 3)
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(isRemoteLocked ? LapDuoTheme.textSecondary : LapDuoTheme.emerald)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(isRemoteLocked ? "\(host.formattedDeviceCode) · 已锁屏" : "\(host.formattedDeviceCode) · 免密直连")
+                            .font(.system(size: max(8, width * 0.029), weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.94))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(0.58))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
+                    )
+                    .padding(.top, max(8, height * 0.05))
+
+                    Spacer()
+
+                    Text(isRemoteLocked ? "[ 轻触屏幕解锁并进入桌面 ]" : "[ 轻触屏幕直接进入桌面 ]")
+                        .font(.system(size: max(7.5, width * 0.027), weight: .regular, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                        .padding(.bottom, max(8, height * 0.045))
+                }
+                .padding(.horizontal, 10)
+                .frame(width: width, height: height)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(isRemoteLocked ? 0.52 : 0.22),
+                            Color.black.opacity(isRemoteLocked ? 0.86 : 0.62)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(isWaking ? 0.0 : 1.0)
+                .offset(y: isWaking ? -18 : 0)
+                .animation(.easeOut(duration: 0.36), value: isWaking)
+            } else {
+                firstBootInsideScreen(width: width, height: height)
+            }
+
+            // Layer 3: Shifting Diagonal Studio Glass Reflection
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(isWaking ? 0.0 : 0.09),
+                    Color.white.opacity(isWaking ? 0.0 : 0.02),
+                    Color.clear
+                ],
+                startPoint: .topLeading,
+                endPoint: .center
+            )
+            .allowsHitTesting(false)
+
+            // Layer 4: Authentic Hardware Top Camera Notch
+            VStack {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 4,
+                    bottomTrailingRadius: 4,
+                    topTrailingRadius: 0
+                )
+                .fill(Color(red: 0.02, green: 0.024, blue: 0.03))
+                .frame(width: width * 0.115, height: max(5, height * 0.042))
+                Spacer()
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func firstBootInsideScreen(width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: max(6, height * 0.045)) {
+            Spacer(minLength: height * 0.14)
+
+            Text("你好 · 折本")
+                .font(.system(size: max(18, width * 0.088), weight: .light))
+                .foregroundStyle(Color.white)
+
+            Text("绑定电脑端 9 位识别码，永久免密唤醒")
+                .font(.system(size: max(8.5, width * 0.03), weight: .regular))
+                .foregroundStyle(Color.white.opacity(0.72))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+
+            HStack(spacing: 8) {
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                    onOpenQRScanner()
+                } label: {
+                    Text("扫码秒绑")
+                        .font(.system(size: max(9, width * 0.034), weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(0.14))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                    onFocusNineDigitPair()
+                } label: {
+                    Text("输入识别码 ↗")
+                        .font(.system(size: max(9, width * 0.034), weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.porcelainInk)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.white))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+        }
+        .frame(width: width, height: height)
+        .background(Color.black.opacity(0.68))
+    }
+
+    private func synthesizedWorkstationWallpaper(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.063, green: 0.078, blue: 0.114),
+                    Color(red: 0.082, green: 0.094, blue: 0.133),
+                    Color(red: 0.086, green: 0.094, blue: 0.125)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color(red: 0.29, green: 0.49, blue: 0.83).opacity(0.35), Color.clear],
+                center: UnitPoint(x: 0.24, y: 0.28),
+                startRadius: 4,
+                endRadius: width * 0.65
+            )
+            RadialGradient(
+                colors: [LapDuoTheme.emerald.opacity(0.22), Color.clear],
+                center: UnitPoint(x: 0.78, y: 0.68),
+                startRadius: 4,
+                endRadius: width * 0.55
+            )
+            // Subtle ghosted IDE silhouette so even before first connection the screen feels alive
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(red: 0.075, green: 0.086, blue: 0.118).opacity(0.82))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
+                )
+                .padding(.horizontal, width * 0.06)
+                .padding(.top, height * 0.10)
+                .padding(.bottom, height * 0.12)
+        }
+    }
+
+    private static func clockString(for date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
+    }
+}

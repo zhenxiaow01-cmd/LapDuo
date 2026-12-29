@@ -8,13 +8,13 @@
       "name": "折本",
       "bundleIdentifier": "com.lapduo.remote",
       "developerName": "LapDuo",
-      "version": "1.4.0",
-      "versionDate": "2026-12-28",
-      "versionDescription": "v1.4.0 原生国内 UDP P2P 打洞直连引擎上线（彻底告别海外慢速中继）：1) 新增零第三方依赖的国内 STUN + X25519/ChaCha20-Poly1305 端到端加密 UDP P2P 打洞引擎——MQTT 仅用 1 秒交换双方公网候选地址与公钥，打通后视频帧与键鼠全部走国内 UDP 直连（无队头阻塞、无跨太平洋绕路），手机与独立桌面端均可直接标注『P2P直连』；2) 内置对称 NAT 邻近端口预测喷射，遇极端双对称防火墙阻断 UDP 时自动平滑回退至 LDF2 增量中继；3) 同步发布支持强制/自动 UDP P2P 的独立便携桌面端 LapDuoDesktop.exe v1.4.0。",
-      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v1.4.0/LapDuo-unsigned.ipa",
-      "localizedDescription": "专为 iPhone Duo 半折叠形态打造的远程掌上笔记本：9 位永久本机识别码免每次验证码直连，上半屏 100% 零遮挡 120fps 硬件高刷桌面/远程终端，下半屏真笔记本 C 面全键位键盘 + MacBook 式一体触控板 + 顶部单行 AI TouchBar。",
+      "version": "2.0.0",
+      "versionDate": "2026-12-29",
+      "versionDescription": "v2.0.0 实拍级实体电脑全新重构（打开即电脑 · 一镜到底无缝入屏）：1) 彻底告别卡片列表启动页，采用 UI Notes 暖瓷白影棚配色（#EEEFE9）与 2K 实拍级深空黑无标旗舰笔记本机身，支持 CoreMotion 陀螺仪 3D 视差微倾、实时锁屏与上次真实桌面微虚化缓存；2) 严格分部位交互（仅轻触电脑屏幕或右上角翡翠微光 Touch ID 键触发一镜到底推镜入屏，带寻址→P2P打洞→画面同步线性步骤条），下方配备 4 枚车控式快捷圆键（进入桌面/直进终端/传剪贴板/远程锁屏）与可上拉纯白磨砂半抽屉；3) iPhone Duo 半折叠开屏直接呈现上屏待机锁屏+下屏休眠键鼠（仅发光电源键唤醒），零跳转原地解锁进入 100% 零遮挡护眼纯石墨（#1D1D1E）工作站。",
+      "downloadURL": "https://github.com/zhenxiaow01-cmd/LapDuo/releases/download/v2.0.0/LapDuo-unsigned.ipa",
+      "localizedDescription": "专为 iPhone Duo 折叠形态打造的掌上实拍级远程笔记本：打开即见真实深空黑主机，轻触屏幕或电源键一镜到底无缝切入 120fps 硬解/UDP P2P 零遮挡远程桌面与纯石墨机械 C 面键鼠。",
       "iconURL": "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png",
-      "tintColor": "FF8A00",
+      "tintColor": "10C59B",
       "size": 819586
     }
   ]

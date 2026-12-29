@@ -20,3 +20,5 @@ dist/
 *.spec
 .DS_Store
 Thumbs.db
+design-redesign/
+desktop/assets/

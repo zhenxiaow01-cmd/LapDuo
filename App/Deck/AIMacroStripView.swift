@@ -37,20 +37,24 @@ struct AIMacroStripView: View {
 
     private var touchBarMainRow: some View {
         HStack(spacing: 6) {
-            // 1. Minimal live telemetry pill (e.g. `● 硬解 120fps` or `● 5G 10fps`)
+            // 1. Minimal live telemetry pill (emerald P2P/HEVC live beacon)
             HStack(spacing: 4) {
                 Circle()
-                    .fill(session.isHEVCPlaying ? LapDuoTheme.emerald : LapDuoTheme.amber)
+                    .fill(LapDuoTheme.emerald)
                     .frame(width: 5.5, height: 5.5)
                 Text("\(session.routeBadge) \(max(1, session.measuredFPS))f")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LapDuoTheme.textSecondary)
+                    .foregroundStyle(LapDuoTheme.textPrimary)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.black.opacity(0.45))
+                    .fill(LapDuoTheme.emerald.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(LapDuoTheme.emerald.opacity(0.32), lineWidth: 0.6)
+                    )
             )
 
             // 2. Scrollable Flat OLED AI Macro Keycaps
@@ -85,22 +89,48 @@ struct AIMacroStripView: View {
                 }
             }
 
-            // 3. Right Compact Utility Icons (`⌨️` C-Deck toggle + `⋯` All-in-one Menu)
+            // 3. Right Compact Utility Icons (`⌨️` C-Deck toggle + `⏻ 休眠` + `⋯` Menu)
             HStack(spacing: 4) {
                 Button {
                     TapticEngineManager.shared.mechKeyPress(isModifier: true)
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                         session.deckLayout = (session.deckLayout == .laptopCDeck) ? .trackpadOnly : .laptopCDeck
                     }
                 } label: {
                     Image(systemName: session.deckLayout == .laptopCDeck ? "keyboard.chevron.compact.down" : "keyboard")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(session.deckLayout == .laptopCDeck ? LapDuoTheme.textPrimary : LapDuoTheme.amber)
+                        .foregroundStyle(session.deckLayout == .laptopCDeck ? LapDuoTheme.textPrimary : LapDuoTheme.emerald)
                         .frame(width: 28, height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(LapDuoTheme.keycap)
                         )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    TapticEngineManager.shared.trackpadPressDown()
+                    withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+                        session.disconnect()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "power")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("休眠")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(LapDuoTheme.textPrimary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.white.opacity(0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7)
+                            )
+                    )
                 }
                 .buttonStyle(.plain)
 

@@ -142,12 +142,12 @@ struct LaptopCDeckKeyboardView: View {
         }
         .padding(4)
         .background(
-            // Recessed CNC anodized MacBook keyboard well
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(red: 0.038, green: 0.041, blue: 0.048))
+            // Pure neutral graphite recessed keyboard well (#101012)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(red: 0.063, green: 0.063, blue: 0.071))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.05), lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8)
                 )
         )
     }

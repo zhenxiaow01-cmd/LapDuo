@@ -18,8 +18,8 @@ struct LowerDeckContainerView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // Brushed Space-Black aluminum unibody chassis color
-            Color(red: 0.058, green: 0.062, blue: 0.072)
+            // Pure neutral graphite unibody chassis (aligned with UI Notes Lingguang Dark #1A1A1C)
+            LapDuoTheme.deckBg
 
             VStack(spacing: 5) {
                 AIMacroStripView(
@@ -71,10 +71,14 @@ struct LowerDeckContainerView: View {
             if let toast = session.statusToast {
                 Text(toast)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(LapDuoTheme.amber))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(LapDuoTheme.surfaceElevated)
+                            .overlay(Capsule().strokeBorder(LapDuoTheme.emerald.opacity(0.5), lineWidth: 0.8))
+                    )
                     .padding(.bottom, 10)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .allowsHitTesting(false)

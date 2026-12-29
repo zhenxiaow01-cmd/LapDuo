@@ -9,7 +9,6 @@ struct LapDuoApp: App {
     var body: some Scene {
         WindowGroup {
             LapDuoRootView(session: session, settings: settings)
-                .preferredColorScheme(.dark)
                 .onAppear {
                     session.onTrustedHostBound = { boundPayload in
                         settings.upsertHost(boundPayload)
