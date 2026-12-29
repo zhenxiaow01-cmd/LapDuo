@@ -108,6 +108,7 @@ def verify_structure() -> None:
         "Packages/LapDuoCore/Sources/LapDuoCore/Posture/DuoLaptopGeometry.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Protocol/LapDuoProtocol.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Relay/AnywhereRelayCodec.swift",
+        "Packages/LapDuoCore/Sources/LapDuoCore/P2P/UDPP2PCodec.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Input/TrackpadKinematics.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Macros/AIMacroModels.swift",
         "Packages/LapDuoCore/Tests/LapDuoCoreTests/LapDuoCoreTests.swift",
@@ -119,6 +120,7 @@ def verify_structure() -> None:
         "App/Duo/DuoPostureBridge.swift",
         "App/Session/LapDuoSettingsStore.swift",
         "App/Session/AnywhereRelayTransport.swift",
+        "App/Session/UDPP2PTransport.swift",
         "App/Session/RemoteSessionClient.swift",
         "App/Stage/TailRemoteHEVCStageView.swift",
         "App/Stage/UpperScreenStageView.swift",
@@ -141,6 +143,7 @@ def verify_structure() -> None:
         "host/cloudflared_sidecar.py",
         "host/screen_capture.py",
         "host/tailremote_sidecar.py",
+        "host/udp_p2p.py",
         "host/lapduo_host.py",
         "host/start_host.bat",
         "desktop/client_settings.py",
@@ -208,13 +211,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "1.3.1"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "1.4.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "1.3.1", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v1.3.1/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "1.4.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v1.4.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")
@@ -270,6 +273,19 @@ def verify_configs_and_protocol() -> None:
     flow.on_ack(2)
     flow.mark_sent(15)
     check(flow.in_flight == 1 and flow.can_send(), "Skipped idle seq gap must not trigger false in_flight deadlock")
+
+    # Verify UDP P2P X25519 + HKDF-SHA256 + ChaCha20-Poly1305 & STUN codec
+    import udp_p2p
+    h_priv, h_pub = udp_p2p.generate_x25519_keypair()
+    c_priv, c_pub = udp_p2p.generate_x25519_keypair()
+    hk, hp, htag = udp_p2p.derive_session_keys(h_priv, c_pub, "p2p_verify_1")
+    ck, cp, ctag = udp_p2p.derive_session_keys(c_priv, h_pub, "p2p_verify_1")
+    check(hk == ck and hp == cp and htag == ctag and len(htag) == 4, "UDP P2P X25519/HKDF key mismatch")
+    aead_h = udp_p2p.ChaCha20Poly1305(hk)
+    aead_c = udp_p2p.ChaCha20Poly1305(ck)
+    wire = udp_p2p.seal_packet(aead_c, is_host=False, ptype=udp_p2p.PTYPE_CTRL_MSG, flags=0, seq=9, session_tag=ctag, plaintext=b"hello-p2p")
+    opened = udp_p2p.open_packet(aead_h, peer_is_host=False, data=wire)
+    check(opened is not None and opened[4] == b"hello-p2p" and opened[2] == 9, "UDP P2P ChaCha20-Poly1305 round-trip failed")
 
 
 def main() -> int:

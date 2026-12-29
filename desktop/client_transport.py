@@ -19,16 +19,28 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+from pathlib import Path
 import secrets
 import socket
 import ssl
 import struct
+import sys
 import threading
 import time
 from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
+
+# Share `udp_p2p.py` with host/ (or bundled root in PyInstaller)
+_HOST_DIR = Path(__file__).resolve().parent.parent / "host"
+if _HOST_DIR.is_dir() and str(_HOST_DIR) not in sys.path:
+    sys.path.insert(0, str(_HOST_DIR))
+try:
+    from udp_p2p import UDPP2PEndpoint
+except Exception:
+    UDPP2PEndpoint = None  # type: ignore[assignment,misc]
 
 BROKERS: list[tuple[str, int, str]] = [
     ("broker.emqx.io", 8084, "/mqtt"),
@@ -458,7 +470,7 @@ class LapDuoDesktopTransport(QObject):
             ts_ip = str(merged.get("tailscaleHost") or "").strip()
             pub_wss = str(merged.get("publicWssUrl") or "").strip()
 
-            if force_route != "relay":
+            if force_route not in ("relay", "p2p"):
                 if force_route != "tunnel":
                     if lan_ip:
                         candidates.append((f"ws://{lan_ip}:{lan_port}/ws", "局域网", 1.35))
@@ -483,8 +495,18 @@ class LapDuoDesktopTransport(QObject):
             if res == "auth_failed":
                 return
 
+        # Cross-LAN primary path: Domestic UDP P2P hole-punching (STUN + X25519 + ChaCha20)
+        if len(device_code) == 9 and force_route not in ("lan", "tunnel", "relay") and UDPP2PEndpoint is not None:
+            self.state_changed.emit("connecting", "正在进行国内 UDP P2P 打洞直连...")
+            p2p_res = await self._try_udp_p2p(device_code, merged, pc_name, pin, token, preset)
+            if p2p_res in ("ran", "auth_failed"):
+                return
+            if force_route == "p2p":
+                self.state_changed.emit("failed", "UDP P2P 打洞未成功（双侧可能均为严格对称 NAT）")
+                return
+
         if len(device_code) == 9 and force_route not in ("lan", "tunnel"):
-            self.state_changed.emit("connecting", "正在建立跨网 WSS 中继通道 (LDF2 增量加速)...")
+            self.state_changed.emit("connecting", "P2P 未直通，自动回退跨网中继通道...")
             await self._run_mqtt_relay(device_code, merged, pc_name, pin, token, preset)
             return
 
@@ -597,6 +619,191 @@ class LapDuoDesktopTransport(QObject):
             except Exception:
                 pass
         return "ran"
+
+    async def _exchange_p2p_signaling(
+        self,
+        device_code: str,
+        session_id: str,
+        pub_key_b64: str,
+        candidates: list[dict],
+        timeout: float = 4.5,
+    ) -> dict | None:
+        send_topic = c2h_topic(device_code, session_id)
+        recv_topic = h2c_topic(device_code, session_id)
+        offer = {
+            "type": "p2p_offer",
+            "sessionId": session_id,
+            "pubKey": pub_key_b64,
+            "candidates": candidates,
+        }
+        offer_bytes = json.dumps(offer, separators=(",", ":")).encode("utf-8")
+
+        for host, port, path in BROKERS:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await _open_ws_client(f"wss://{host}:{port}{path}", subprotocol="mqtt", timeout=3.5)
+                writer.write(_ws_client_frame(0x2, _mqtt_connect(f"ld_sig_{session_id}", keepalive=20)))
+                await writer.drain()
+                deadline = time.monotonic() + timeout
+                sent_offer = False
+                while time.monotonic() < deadline:
+                    rem = max(0.15, deadline - time.monotonic())
+                    op, raw = await asyncio.wait_for(_ws_read_frame(reader), timeout=rem)
+                    if op == 0x8:
+                        break
+                    if op != 0x2:
+                        continue
+                    for ptype, topic, payload in _mqtt_decode(raw):
+                        if ptype == 2:
+                            writer.write(_ws_client_frame(0x2, _mqtt_subscribe(1, recv_topic)))
+                            await writer.drain()
+                        elif ptype == 9 and not sent_offer:
+                            sent_offer = True
+                            writer.write(_ws_client_frame(0x2, _mqtt_publish(send_topic, offer_bytes)))
+                            await writer.drain()
+                        elif ptype == 3 and topic == recv_topic:
+                            obj = json.loads(payload.decode("utf-8", errors="replace"))
+                            if obj.get("type") == "p2p_answer":
+                                return obj
+            except Exception:
+                pass
+            finally:
+                if writer is not None:
+                    try:
+                        writer.close()
+                    except Exception:
+                        pass
+        return None
+
+    async def _try_udp_p2p(
+        self,
+        device_code: str,
+        merged: dict,
+        pc_name: str,
+        pin: str,
+        token: str,
+        preset: str,
+    ) -> str:
+        assert UDPP2PEndpoint is not None
+        session_id = f"p2p_{secrets.token_hex(4)}"
+        loop = asyncio.get_running_loop()
+        auth_future: asyncio.Future[dict] = loop.create_future()
+        done_event = asyncio.Event()
+        disconnect_reason = ""
+
+        def on_json(obj: dict) -> None:
+            if obj.get("type") == "auth_result" and not auth_future.done():
+                auth_future.set_result(obj)
+            else:
+                self._handle_json_obj(obj)
+
+        def on_disc(reason: str) -> None:
+            nonlocal disconnect_reason
+            disconnect_reason = reason
+            done_event.set()
+
+        ep = UDPP2PEndpoint(
+            is_host=False,
+            session_id=session_id,
+            on_binary_frame=self._handle_binary_frame,
+            on_json_message=on_json,
+            on_disconnect=on_disc,
+        )
+        try:
+            await ep.open(0)
+            my_candidates = await ep.discover_stun_candidates(timeout=2.0)
+            if not my_candidates:
+                await ep.close()
+                return "unreachable"
+
+            answer = await self._exchange_p2p_signaling(device_code, session_id, ep.public_key_b64, my_candidates, timeout=7.0)
+            if not answer or not answer.get("ok"):
+                await ep.close()
+                return "unreachable"
+
+            peer_pub = str(answer.get("pubKey") or "")
+            peer_cands = list(answer.get("candidates") or [])
+            if not peer_pub or not peer_cands:
+                await ep.close()
+                return "unreachable"
+
+            ep.set_peer_public_key(peer_pub)
+            punched = await ep.punch(peer_cands, timeout=4.2)
+            if not punched:
+                await ep.close()
+                return "unreachable"
+
+            # Direct UDP tunnel established! Send auth over encrypted reliable UDP channel
+            ep.send_json(
+                {
+                    "type": "auth",
+                    "pin": pin,
+                    "deviceToken": token or None,
+                    "issueTrustToken": True,
+                    "deviceName": pc_name,
+                    "capabilities": ["ldf2_tiles", "frame_ack"],
+                    "fps": 30,
+                    "quality": 70,
+                    "mode": "desktop",
+                }
+            )
+            try:
+                first = await asyncio.wait_for(auth_future, timeout=4.0)
+            except asyncio.TimeoutError:
+                await ep.close()
+                return "unreachable"
+
+            if not first.get("ok"):
+                await ep.close()
+                self.state_changed.emit("failed", str(first.get("message") or "访问密码错误"))
+                return "auth_failed"
+
+            self._route_label = "P2P直连·UDP"
+            self._active = True
+            self._send_queue = asyncio.Queue(maxsize=256)
+            self._reset_stats()
+
+            auth_info = dict(merged)
+            auth_info.update(first)
+            auth_info["routeLabel"] = self._route_label
+            self.auth_succeeded.emit(auth_info)
+            self.state_changed.emit("connected", f"已通过国内 UDP P2P 直连 {auth_info.get('hostName', 'Windows 主机')}")
+
+            if preset != "auto":
+                self._enqueue_nowait({"type": "stream_config", "preset": preset, "mode": "desktop", "fps": 30, "quality": 70})
+            self._enqueue_nowait({"type": "list_windows"})
+
+            async def writer_loop() -> None:
+                assert self._send_queue is not None
+                while self._active and not ep.closed:
+                    msg = await self._send_queue.get()
+                    ep.send_json(msg)
+
+            async def ping_loop() -> None:
+                while self._active and not ep.closed:
+                    await asyncio.sleep(2.0)
+                    self._enqueue_nowait({"type": "ping", "clientTs": int(time.time() * 1000)})
+
+            wt = asyncio.create_task(writer_loop())
+            pt = asyncio.create_task(ping_loop())
+            try:
+                await done_event.wait()
+                if self._active and disconnect_reason:
+                    self.state_changed.emit("failed", disconnect_reason)
+            except asyncio.CancelledError:
+                raise
+            finally:
+                self._active = False
+                wt.cancel()
+                pt.cancel()
+                await ep.close()
+            return "ran"
+        except asyncio.CancelledError:
+            await ep.close()
+            raise
+        except Exception:
+            await ep.close()
+            return "unreachable"
 
     async def _run_mqtt_relay(
         self,

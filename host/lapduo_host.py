@@ -36,6 +36,7 @@ from mqtt_bridge import HostAnywhereBridge
 from qr_svg import render_qr_svg
 from screen_capture import AdaptiveFlowController, LDF2TileEncoder, encode_ldf1_frame
 from tailremote_sidecar import ensure_started_and_get_endpoints, redact_url_secret
+from udp_p2p import UDPP2PEndpoint
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -427,6 +428,24 @@ class RelayClientSession:
         self.task: asyncio.Task | None = None
 
 
+class P2PClientSession:
+    """State holder for a direct encrypted UDP P2P remote desktop session."""
+
+    def __init__(self, endpoint: UDPP2PEndpoint, use_ldf2: bool = True, supports_ack: bool = True) -> None:
+        self.endpoint = endpoint
+        self.authenticated = False
+        self.last_active = time.monotonic()
+        self.use_ldf2 = use_ldf2
+        self.encoder = LDF2TileEncoder(tile_size=64, allow_refinement=True)
+        self.flow = AdaptiveFlowController(supports_ack=supports_ack, is_relay=False, max_in_flight=3)
+        # Direct domestic P2P starts in high-speed low-latency mode (typically 25-60ms RTT)
+        self.flow.ewma_rtt_ms = 55.0
+        self.stream_cfg = {"fps": 30, "quality": 70, "mode": "desktop", "max_width": 1440}
+        self.stream_task: asyncio.Task | None = None
+        self.punch_task: asyncio.Task | None = None
+        self.ps_proc: asyncio.subprocess.Process | None = None
+
+
 class LapDuoHostServer:
     def __init__(self, host: str, port: int, pin: str | None = None, settings: HostSettings | None = None) -> None:
         self.bind_host = host
@@ -443,6 +462,7 @@ class LapDuoHostServer:
         self.connected_clients: list[str] = []
         self.started_at = time.time()
         self.relay_sessions: dict[str, RelayClientSession] = {}
+        self.p2p_sessions: dict[str, P2PClientSession] = {}
         self.bridge: HostAnywhereBridge | None = None
 
     @property
@@ -522,6 +542,10 @@ class LapDuoHostServer:
             from mqtt_bridge import seal_directory_record
             sealed = seal_directory_record(self.build_directory_record(), self.device_id)
             await send_reply_bytes(sealed)
+            return
+
+        if mtype == "p2p_offer":
+            await self._handle_p2p_offer(session_id, msg, send_json_reply)
             return
 
         if mtype == "auth":
@@ -622,6 +646,221 @@ class LapDuoHostServer:
                 sess.encoder.request_keyframe()
         else:
             await self.execute_control_message(msg, send_json_reply)
+
+    async def _close_p2p_session(self, session_id: str) -> None:
+        ps = self.p2p_sessions.pop(session_id, None)
+        if ps is None:
+            return
+        if ps.stream_task:
+            ps.stream_task.cancel()
+        if ps.punch_task:
+            ps.punch_task.cancel()
+        if ps.ps_proc is not None and ps.ps_proc.returncode is None:
+            try:
+                ps.ps_proc.terminate()
+            except Exception:
+                pass
+        await ps.endpoint.close()
+
+    async def _handle_p2p_offer(self, session_id: str, msg: dict, send_json_reply) -> None:
+        peer_pub_b64 = str(msg.get("pubKey") or "").strip()
+        peer_candidates = list(msg.get("candidates") or [])
+        if not peer_pub_b64 or not peer_candidates:
+            await send_json_reply({"type": "p2p_answer", "ok": False, "message": "invalid_p2p_offer"})
+            return
+
+        await self._close_p2p_session(session_id)
+
+        loop = asyncio.get_running_loop()
+
+        def on_p2p_json(obj: dict) -> None:
+            asyncio.run_coroutine_threadsafe(self._handle_p2p_control(session_id, obj), loop)
+
+        def on_p2p_disconnect(_reason: str) -> None:
+            asyncio.run_coroutine_threadsafe(self._close_p2p_session(session_id), loop)
+
+        ep = UDPP2PEndpoint(
+            is_host=True,
+            session_id=session_id,
+            on_binary_frame=lambda _b: None,
+            on_json_message=on_p2p_json,
+            on_disconnect=on_p2p_disconnect,
+        )
+        try:
+            await ep.open(0)
+            ep.set_peer_public_key(peer_pub_b64)
+            host_candidates = await ep.discover_stun_candidates(timeout=2.0)
+        except Exception as exc:
+            await ep.close()
+            await send_json_reply({"type": "p2p_answer", "ok": False, "message": str(exc)})
+            return
+
+        if not host_candidates:
+            await ep.close()
+            await send_json_reply({"type": "p2p_answer", "ok": False, "message": "stun_unavailable"})
+            return
+
+        ps = P2PClientSession(ep)
+        self.p2p_sessions[session_id] = ps
+
+        # Reply with host's X25519 public key + STUN candidates, then start punching simultaneously
+        await send_json_reply(
+            {
+                "type": "p2p_answer",
+                "ok": True,
+                "sessionId": session_id,
+                "pubKey": ep.public_key_b64,
+                "candidates": host_candidates,
+            }
+        )
+
+        async def run_punch() -> None:
+            ok = await ep.punch(peer_candidates, timeout=5.0)
+            if ok:
+                print(f"  [UDP P2P 直连成功] session={session_id} peer={ep.peer_addr}", flush=True)
+            else:
+                await self._close_p2p_session(session_id)
+
+        ps.punch_task = asyncio.create_task(run_punch())
+
+    async def _handle_p2p_control(self, session_id: str, msg: dict) -> None:
+        ps = self.p2p_sessions.get(session_id)
+        if ps is None or ps.endpoint.closed:
+            return
+        ps.last_active = time.monotonic()
+        mtype = msg.get("type", "")
+
+        async def send_json(obj: dict) -> None:
+            ps.endpoint.send_json(obj)
+
+        async def ensure_p2p_powershell() -> asyncio.subprocess.Process:
+            if ps.ps_proc is not None and ps.ps_proc.returncode is None:
+                return ps.ps_proc
+            ps.ps_proc = await asyncio.create_subprocess_exec(
+                "powershell.exe", "-NoLogo", "-NoExit", "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                cwd="D:\\" if os.path.isdir("D:\\") else None,
+            )
+
+            async def pump(proc: asyncio.subprocess.Process) -> None:
+                assert proc.stdout is not None
+                while not ps.endpoint.closed:
+                    chunk = await proc.stdout.read(1024)
+                    if not chunk:
+                        break
+                    ps.endpoint.send_json({"type": "terminal_output", "chunk": chunk.decode("utf-8", errors="replace")})
+
+            asyncio.create_task(pump(ps.ps_proc))
+            return ps.ps_proc
+
+        if mtype == "auth":
+            pw = str(msg.get("pin") or "").strip()
+            tok = str(msg.get("deviceToken") or "").strip()
+            if self.settings.verify_credentials(pw, tok):
+                ps.authenticated = True
+                caps = {str(c).lower() for c in (msg.get("capabilities") or [])}
+                ps.use_ldf2 = "ldf2_tiles" in caps
+                ps.flow.supports_ack = "frame_ack" in caps
+                ps.encoder.request_keyframe()
+                ps.stream_cfg["fps"] = int(msg.get("fps") or 30)
+                ps.stream_cfg["quality"] = int(msg.get("quality") or 70)
+                ps.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
+                issued = tok if (tok and self.settings.verify_credentials("", tok)) else self.settings.issue_trusted_token()
+                sw, sh, _, _ = get_screen_and_cursor()
+                await send_json(
+                    {
+                        "type": "auth_result",
+                        "ok": True,
+                        "hostName": self.host_name,
+                        "deviceCode": self.device_id,
+                        "trustedDeviceToken": issued,
+                        "hevcDirectUrl": self.hevc_direct_url,
+                        "hevcTailscaleUrl": self.hevc_tailscale_url,
+                        "hevcCodec": self.hevc_codecs or None,
+                        "screenWidth": sw,
+                        "screenHeight": sh,
+                        "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
+                        "message": "Connected via Domestic UDP P2P",
+                    }
+                )
+                if ps.stream_cfg["mode"] == "terminal":
+                    await ensure_p2p_powershell()
+
+                if ps.stream_task:
+                    ps.stream_task.cancel()
+
+                async def p2p_frame_pump() -> None:
+                    loop = asyncio.get_running_loop()
+                    seq = 0
+                    last_digest = b""
+                    last_sent = 0.0
+                    try:
+                        while not ps.endpoint.closed and ps.authenticated:
+                            if ps.stream_cfg["mode"] != "desktop":
+                                await asyncio.sleep(0.08)
+                                continue
+                            if not ps.flow.can_send():
+                                await asyncio.sleep(0.006)
+                                continue
+                            t0 = time.perf_counter()
+                            max_w, qual, target_fps = ps.flow.recommended_params(
+                                int(ps.stream_cfg["fps"]), int(ps.stream_cfg["quality"])
+                            )
+                            next_seq = seq + 1
+                            if ps.use_ldf2:
+                                blob = await loop.run_in_executor(None, ps.encoder.encode_next, max_w, qual, next_seq)
+                                if blob is not None:
+                                    seq = next_seq
+                                    ps.flow.mark_sent(seq, track_ack=(len(blob) > 24))
+                                    ps.endpoint.send_binary_frame(blob)
+                            else:
+                                blob, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, next_seq)
+                                now = time.monotonic()
+                                if digest != last_digest or (now - last_sent) >= 0.35:
+                                    seq = next_seq
+                                    last_digest = digest
+                                    last_sent = now
+                                    ps.flow.mark_sent(seq)
+                                    ps.endpoint.send_binary_frame(blob)
+                            dt = 1.0 / max(8, min(40, target_fps))
+                            await asyncio.sleep(max(0.005, dt - (time.perf_counter() - t0)))
+                    except asyncio.CancelledError:
+                        pass
+
+                ps.stream_task = asyncio.create_task(p2p_frame_pump())
+            else:
+                await send_json({"type": "auth_result", "ok": False, "message": "长期访问密码不匹配"})
+                await self._close_p2p_session(session_id)
+            return
+
+        if not ps.authenticated:
+            return
+        if mtype == "frame_ack":
+            seq_val = int(msg.get("seq") or 0)
+            if seq_val > 0:
+                ps.flow.on_ack(seq_val)
+        elif mtype == "request_keyframe":
+            ps.encoder.request_keyframe()
+        elif mtype == "stream_config":
+            ps.stream_cfg["fps"] = int(msg.get("fps") or ps.stream_cfg["fps"])
+            ps.stream_cfg["quality"] = int(msg.get("quality") or ps.stream_cfg["quality"])
+            ps.stream_cfg["mode"] = str(msg.get("mode") or ps.stream_cfg["mode"])
+            preset = str(msg.get("preset") or "").lower()
+            if preset in ("auto", "smooth", "hd"):
+                ps.flow.quality_preset = preset
+                ps.encoder.request_keyframe()
+            if ps.stream_cfg["mode"] == "terminal":
+                await ensure_p2p_powershell()
+            elif ps.stream_cfg["mode"] == "desktop":
+                ps.encoder.request_keyframe()
+        elif mtype == "terminal_input":
+            proc = await ensure_p2p_powershell()
+            cmd = str(msg.get("command") or "")
+            if proc.stdin and cmd:
+                proc.stdin.write(cmd.encode("utf-8"))
+                await proc.stdin.drain()
+        else:
+            await self.execute_control_message(msg, send_json)
 
     def render_dashboard_html(self) -> bytes:
         uri = self.pairing_uri()
@@ -770,6 +1009,8 @@ class LapDuoHostServer:
                     "publicWssUrl": self.public_wss_url,
                     "hevcActive": bool(self.hevc_direct_url or self.hevc_tailscale_url),
                     "hevcCodecs": self.hevc_codecs,
+                    "p2pReady": True,
+                    "p2pSessions": len(self.p2p_sessions),
                     "anywhereBroker": self.bridge.online_broker if self.bridge else None,
                     "passwordRequired": bool(self.settings.access_password),
                     "port": self.port,
@@ -1056,13 +1297,13 @@ async def async_main(args: argparse.Namespace) -> None:
 
     pw_info = srv.settings.access_password if srv.settings.access_password else "免密码（凭 9 位识别码或已绑定设备直连）"
     print("=" * 64, flush=True)
-    print(f"  折本 LapDuo Windows 被控端 v1.3 已启动 ({srv.host_name})", flush=True)
+    print(f"  折本 LapDuo Windows 被控端 v1.4 已启动 ({srv.host_name})", flush=True)
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)
     if srv.hevc_direct_url or srv.hevc_tailscale_url:
         print(f"  120fps引擎 : TailRemote 已启用 ({srv.hevc_codecs}) -> {redact_url_secret(srv.hevc_direct_url or srv.hevc_tailscale_url)}", flush=True)
-    print(f"  跨网加速   : LDF2 增量脏矩形 + frame_ack 控流 + Cloudflare HTTP/2 隧道", flush=True)
+    print(f"  跨网加速   : 国内 UDP P2P 打洞直连 (X25519+ChaCha20) + LDF2 增量脏矩形 + 中继自动兜底", flush=True)
     print(f"  管理控制台 : {dashboard_url}", flush=True)
     print("=" * 64, flush=True)
 

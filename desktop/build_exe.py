@@ -116,6 +116,16 @@ def main() -> int:
         str(BUILD_DIR),
         "--paths",
         str(DESKTOP_DIR),
+        "--paths",
+        str(ROOT_DIR / "host"),
+        "--hidden-import",
+        "udp_p2p",
+        "--hidden-import",
+        "cryptography.hazmat.primitives.asymmetric.x25519",
+        "--hidden-import",
+        "cryptography.hazmat.primitives.ciphers.aead",
+        "--hidden-import",
+        "cryptography.hazmat.primitives.kdf.hkdf",
     ]
     for mod in excludes:
         cmd.extend(["--exclude-module", mod])

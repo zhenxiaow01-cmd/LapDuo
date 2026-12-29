@@ -104,6 +104,110 @@ actor AnywhereRelayTransport {
         }
     }
 
+    // MARK: - Static P2P Signaling Exchange (`p2p_offer` -> `p2p_answer`)
+
+    static func exchangeP2PSignaling(
+        deviceID: String,
+        sessionID: String,
+        pubKeyBase64: String,
+        candidates: [UDPP2PCandidate],
+        timeoutSeconds: Double = 4.5
+    ) async -> UDPP2PAnswer? {
+        for brokerURL in AnywhereBrokerConfig.brokerURLs {
+            if let ans = await exchangeP2POnBroker(
+                brokerURL: brokerURL,
+                deviceID: deviceID,
+                sessionID: sessionID,
+                pubKeyBase64: pubKeyBase64,
+                candidates: candidates,
+                timeoutSeconds: timeoutSeconds
+            ) {
+                return ans
+            }
+        }
+        return nil
+    }
+
+    private struct P2POfferEnvelope: Encodable {
+        let type: String = "p2p_offer"
+        let sessionId: String
+        let pubKey: String
+        let candidates: [UDPP2PCandidate]
+    }
+
+    private static func exchangeP2POnBroker(
+        brokerURL: URL,
+        deviceID: String,
+        sessionID: String,
+        pubKeyBase64: String,
+        candidates: [UDPP2PCandidate],
+        timeoutSeconds: Double
+    ) async -> UDPP2PAnswer? {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeoutSeconds
+        let session = URLSession(configuration: config)
+        let task = session.webSocketTask(with: brokerURL, protocols: ["mqtt"])
+        task.maximumMessageSize = 1 * 1024 * 1024
+        task.resume()
+
+        defer {
+            task.cancel(with: .normalClosure, reason: nil)
+            session.invalidateAndCancel()
+        }
+
+        let reqTopic = DeviceIDHelper.clientToHostTopic(forDeviceID: deviceID, sessionID: sessionID)
+        let respTopic = DeviceIDHelper.hostToClientTopic(forDeviceID: deviceID, sessionID: sessionID)
+        guard let offerData = try? JSONEncoder().encode(
+            P2POfferEnvelope(sessionId: sessionID, pubKey: pubKeyBase64, candidates: candidates)
+        ) else {
+            return nil
+        }
+
+        do {
+            try await task.send(.data(MQTTWireCodec.encodeConnect(clientId: "ld_sig_\(sessionID)", keepAliveSeconds: 20)))
+
+            return try await withThrowingTaskGroup(of: UDPP2PAnswer?.self) { group in
+                group.addTask {
+                    var sentOffer = false
+                    while !Task.isCancelled {
+                        let msg = try await task.receive()
+                        guard case .data(let bin) = msg else { continue }
+                        for pkt in MQTTWireCodec.decodePackets(from: bin) {
+                            switch pkt {
+                            case .connAck(let rc) where rc == 0:
+                                try await task.send(.data(MQTTWireCodec.encodeSubscribe(packetId: 1, topic: respTopic)))
+                            case .subAck:
+                                if !sentOffer {
+                                    sentOffer = true
+                                    try await task.send(.data(MQTTWireCodec.encodePublish(topic: reqTopic, payload: offerData, retain: false)))
+                                }
+                            case .publish(let t, let payload, _) where t == respTopic:
+                                if let answer = try? JSONDecoder().decode(UDPP2PAnswer.self, from: payload),
+                                   answer.type == "p2p_answer" {
+                                    return answer
+                                }
+                            default:
+                                break
+                            }
+                        }
+                    }
+                    return nil
+                }
+
+                group.addTask {
+                    try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                    return nil
+                }
+
+                let first = try await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Live Bidirectional 5G WSS Relay Session
 
     func connect(

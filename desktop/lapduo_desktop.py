@@ -169,7 +169,7 @@ class LapDuoDesktopHub(QMainWindow):
         self._pending_target: dict = {}
         self._formatting_id = False
 
-        self.setWindowTitle("折本 LapDuo 桌面远控端 v1.3.1")
+        self.setWindowTitle("折本 LapDuo 桌面远控端 v1.4.0")
         self.resize(680, 620)
         self.setMinimumSize(620, 540)
         self.setStyleSheet(HUB_QSS)
@@ -190,13 +190,13 @@ class LapDuoDesktopHub(QMainWindow):
         title_col.setSpacing(2)
         t_lbl = QLabel("折本 LapDuo · 独立桌面远控端")
         t_lbl.setStyleSheet("font-size: 20px; font-weight: 700; color: #FFFFFF;")
-        s_lbl = QLabel("9 位识别码跨网直连 · Cloudflare HTTP/2 + LDF2 增量分块加速 · 1:1 原生精致光标")
+        s_lbl = QLabel("9 位识别码跨网直连 · 国内 UDP P2P 打洞直连 + LDF2 增量加速 · 1:1 原生精致光标")
         s_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
         title_col.addWidget(t_lbl)
         title_col.addWidget(s_lbl)
         hdr.addLayout(title_col)
         hdr.addStretch(1)
-        ver_badge = QLabel("v1.3.1")
+        ver_badge = QLabel("v1.4.0")
         ver_badge.setStyleSheet(
             "background: rgba(255,138,0,0.16); color: #FF8A00; border: 1px solid rgba(255,138,0,0.4);"
             "border-radius: 10px; padding: 3px 10px; font-weight: 700; font-size: 12px;"
@@ -256,6 +256,7 @@ class LapDuoDesktopHub(QMainWindow):
 
         self.route_combo = QComboBox()
         self.route_combo.addItem("通道: 智能选路", "")
+        self.route_combo.addItem("通道: 强制 UDP P2P", "p2p")
         self.route_combo.addItem("通道: 仅局域网", "lan")
         self.route_combo.addItem("通道: 优先云隧道", "tunnel")
         self.route_combo.addItem("通道: 仅跨网中继", "relay")

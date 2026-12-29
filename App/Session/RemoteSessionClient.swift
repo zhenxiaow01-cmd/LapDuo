@@ -54,6 +54,7 @@ final class RemoteSessionClient: ObservableObject {
     private var activePayload: HostPairingPayload?
     private var webSocketTask: URLSessionWebSocketTask?
     private var urlSession: URLSession?
+    private var p2pTransport: UDPP2PTransport?
     private var relayTransport: AnywhereRelayTransport?
     private var connectTask: Task<Void, Never>?
     private var pingTimer: Timer?
@@ -142,8 +143,15 @@ final class RemoteSessionClient: ObservableObject {
                 }
             }
 
+            // Primary Cross-LAN Path: Native Domestic UDP P2P Hole-Punching (STUN + X25519 + ChaCha20)
             if Task.isCancelled { return }
-            state = .connecting("正在建立 5G 异地中继通道 (\(formattedID))...")
+            state = .connecting("正在进行国内 UDP P2P 打洞直连 (\(formattedID))...")
+            if await tryUDPP2PConnect(payload: merged, deviceName: deviceName, fps: max(fps, 28), quality: max(quality, 68)) {
+                return
+            }
+
+            if Task.isCancelled { return }
+            state = .connecting("P2P 未直通，回退 5G 异地中继 (\(formattedID))...")
             let relay = AnywhereRelayTransport(deviceID: merged.deviceCode)
             let opened = await relay.connect(
                 onBinaryFrame: { [weak self] data in
@@ -288,6 +296,100 @@ final class RemoteSessionClient: ObservableObject {
         return false
     }
 
+    private func tryUDPP2PConnect(
+        payload: HostPairingPayload,
+        deviceName: String,
+        fps: Int,
+        quality: Int
+    ) async -> Bool {
+        let sid = String(format: "p2p_%08x", UInt32.random(in: 1...UInt32.max))
+        let transport = UDPP2PTransport(
+            sessionID: sid,
+            onBinaryFrame: { [weak self] data in
+                self?.handleBinaryFrame(data)
+            },
+            onJSONText: { [weak self] text in
+                Task { @MainActor [weak self] in
+                    self?.handleServerJSON(text)
+                }
+            },
+            onDisconnect: { [weak self] reason in
+                Task { @MainActor [weak self] in
+                    guard let self, self.state != .idle, !self.isSandboxMode, self.p2pTransport != nil else { return }
+                    self.state = .failed(reason)
+                    ScreenAwakeGuard.shared.release(token: "remote-session")
+                }
+            }
+        )
+
+        guard transport.openSocket() else {
+            return false
+        }
+
+        let myCandidates = await transport.discoverSTUNCandidates(timeoutSeconds: 2.0)
+        if Task.isCancelled || myCandidates.isEmpty {
+            transport.close()
+            return false
+        }
+
+        guard let answer = await AnywhereRelayTransport.exchangeP2PSignaling(
+            deviceID: payload.deviceCode,
+            sessionID: sid,
+            pubKeyBase64: transport.publicKeyBase64,
+            candidates: myCandidates,
+            timeoutSeconds: 7.0
+        ), answer.ok, let peerPub = answer.pubKey, let peerCands = answer.candidates, !peerCands.isEmpty else {
+            transport.close()
+            return false
+        }
+
+        guard transport.configurePeerPublicKey(base64: peerPub) else {
+            transport.close()
+            return false
+        }
+
+        let punched = await transport.punch(peerCandidates: peerCands, timeoutSeconds: 4.2)
+        if Task.isCancelled || !punched {
+            transport.close()
+            return false
+        }
+
+        // Direct encrypted UDP tunnel punched! Authenticate over reliable UDP control channel.
+        self.p2pTransport = transport
+        self.routeBadge = "P2P直连"
+        send(.auth(
+            pin: payload.pin,
+            deviceToken: payload.trustedDeviceToken,
+            issueTrustToken: true,
+            deviceName: deviceName,
+            fps: fps,
+            quality: quality,
+            mode: upperMode
+        ))
+
+        // Wait up to 3.8s for auth_result over UDP P2P
+        let deadline = CACurrentMediaTime() + 3.8
+        while CACurrentMediaTime() < deadline {
+            if Task.isCancelled {
+                transport.close()
+                self.p2pTransport = nil
+                return false
+            }
+            if case .connected = state {
+                startPingLoop()
+                return true
+            }
+            if case .failed = state {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 60_000_000)
+        }
+
+        transport.close()
+        self.p2pTransport = nil
+        return false
+    }
+
     // MARK: - TailRemote 120fps Hardware HEVC Engine Callbacks
 
     func notifyHEVCStreamPlaying(fps: Int, width: Int, height: Int) {
@@ -375,6 +477,11 @@ final class RemoteSessionClient: ObservableObject {
         webSocketTask = nil
         urlSession?.invalidateAndCancel()
         urlSession = nil
+
+        if let p2p = p2pTransport {
+            p2pTransport = nil
+            p2p.close()
+        }
 
         if let relay = relayTransport {
             relayTransport = nil
@@ -617,6 +724,8 @@ final class RemoteSessionClient: ObservableObject {
         }
         if let task = webSocketTask {
             task.send(.string(jsonString)) { _ in }
+        } else if let p2p = p2pTransport {
+            p2p.sendJSON(jsonString)
         } else if let relay = relayTransport {
             Task { await relay.sendJSON(jsonString) }
         }
