@@ -55,17 +55,21 @@ final class UDPP2PTransport: @unchecked Sendable {
     private let onBinaryFrame: @Sendable (Data) -> Void
     private let onJSONText: @Sendable (String) -> Void
     private let onDisconnect: @Sendable (String) -> Void
+    private let onFrameDropped: (@Sendable () -> Void)?
+    private var lastDropNotifyTime: TimeInterval = 0
 
     init(
         sessionID: String,
         onBinaryFrame: @escaping @Sendable (Data) -> Void,
         onJSONText: @escaping @Sendable (String) -> Void,
-        onDisconnect: @escaping @Sendable (String) -> Void
+        onDisconnect: @escaping @Sendable (String) -> Void,
+        onFrameDropped: (@Sendable () -> Void)? = nil
     ) {
         self.sessionID = sessionID
         self.onBinaryFrame = onBinaryFrame
         self.onJSONText = onJSONText
         self.onDisconnect = onDisconnect
+        self.onFrameDropped = onFrameDropped
     }
 
     // MARK: - Socket Open & STUN Discovery
@@ -482,9 +486,15 @@ final class UDPP2PTransport: @unchecked Sendable {
                 for i in 0..<entry.total {
                     if let c = entry.frags[i] { full.append(c) }
                 }
-                // Drop older incomplete frames so video never lags
+                // Drop older incomplete frames so video never lags, and notify caller to request recovery if needed
+                var droppedOlder = false
                 for oldKey in reassembly.keys where oldKey < frag.frameID {
                     reassembly.removeValue(forKey: oldKey)
+                    droppedOlder = true
+                }
+                if droppedOlder && (now - lastDropNotifyTime) >= 0.75 {
+                    lastDropNotifyTime = now
+                    onFrameDropped?()
                 }
                 onBinaryFrame(full)
             } else {
@@ -546,9 +556,15 @@ final class UDPP2PTransport: @unchecked Sendable {
             }
         }
 
-        // 2. Prune incomplete video frames older than 350ms
-        for (fid, buf) in reassembly where (now - buf.createdAt) > 0.35 {
+        // 2. Prune incomplete video frames older than 240ms and request instant recovery
+        var prunedAny = false
+        for (fid, buf) in reassembly where (now - buf.createdAt) > 0.24 {
             reassembly.removeValue(forKey: fid)
+            prunedAny = true
+        }
+        if prunedAny && (now - lastDropNotifyTime) >= 0.65 {
+            lastDropNotifyTime = now
+            onFrameDropped?()
         }
 
         // 3. NAT pinhole keepalive every 10s

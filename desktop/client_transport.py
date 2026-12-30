@@ -473,10 +473,10 @@ class LapDuoDesktopTransport(QObject):
             if force_route not in ("relay", "p2p"):
                 if force_route != "tunnel":
                     if lan_ip:
-                        candidates.append((f"ws://{lan_ip}:{lan_port}/ws", "局域网", 1.35))
+                        candidates.append((f"ws://{lan_ip}:{lan_port}/ws", "局域网", 0.95))
                     if ts_ip:
-                        candidates.append((f"ws://{ts_ip}:{lan_port}/ws", "Tailscale", 1.6))
-                if pub_wss and force_route != "lan":
+                        candidates.append((f"ws://{ts_ip}:{lan_port}/ws", "Tailscale", 1.2))
+                if pub_wss and force_route == "tunnel":
                     candidates.append((pub_wss, "云隧道", 4.5))
         else:
             if not direct_host:
@@ -495,7 +495,7 @@ class LapDuoDesktopTransport(QObject):
             if res == "auth_failed":
                 return
 
-        # Cross-LAN primary path: Domestic UDP P2P hole-punching (STUN + X25519 + ChaCha20)
+        # Cross-LAN primary path: Domestic UDP P2P hole-punching (MUST run BEFORE overseas Cloudflare tunnel!)
         if len(device_code) == 9 and force_route not in ("lan", "tunnel", "relay") and UDPP2PEndpoint is not None:
             self.state_changed.emit("connecting", "正在进行国内 UDP P2P 打洞直连...")
             p2p_res = await self._try_udp_p2p(device_code, merged, pc_name, pin, token, preset)
@@ -503,6 +503,14 @@ class LapDuoDesktopTransport(QObject):
                 return
             if force_route == "p2p":
                 self.state_changed.emit("failed", "UDP P2P 打洞未成功（双侧可能均为严格对称 NAT）")
+                return
+
+        # Fallback to Cloudflare WSS Tunnel only if UDP P2P couldn't punch
+        pub_wss_fallback = str(merged.get("publicWssUrl") or "").strip()
+        if len(device_code) == 9 and pub_wss_fallback and force_route not in ("lan", "p2p", "relay", "tunnel"):
+            self.state_changed.emit("connecting", "P2P 受限，切换高速云隧道...")
+            res = await self._try_direct_ws(pub_wss_fallback, "云隧道", merged, pc_name, pin, token, preset, 4.0)
+            if res in ("ran", "auth_failed"):
                 return
 
         if len(device_code) == 9 and force_route not in ("lan", "tunnel"):

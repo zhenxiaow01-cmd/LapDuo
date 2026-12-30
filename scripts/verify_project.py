@@ -123,6 +123,7 @@ def verify_structure() -> None:
         "App/Session/UDPP2PTransport.swift",
         "App/Session/RemoteSessionClient.swift",
         "App/Stage/TailRemoteHEVCStageView.swift",
+        "App/Stage/DirectTouchScreenOverlay.swift",
         "App/Stage/UpperScreenStageView.swift",
         "App/Stage/LastFrameSnapshotCache.swift",
         "App/Stage/GyroParallaxMotion.swift",
@@ -216,13 +217,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "2.0.1"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "2.1.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "2.0.1", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v2.0.1/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "2.1.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v2.1.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")

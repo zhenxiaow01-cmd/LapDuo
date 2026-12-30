@@ -22,7 +22,8 @@ struct LapDuoApp: App {
                             payload: payload,
                             preferTailscale: false,
                             fps: settings.streamFPS,
-                            quality: settings.streamQuality
+                            quality: settings.streamQuality,
+                            preset: settings.qualityPreset
                         )
                     }
                 }

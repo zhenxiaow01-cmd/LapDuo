@@ -12,6 +12,7 @@ struct PhotorealLaptopHeroView: View {
     let cachedSnapshot: UIImage?
     let isRemoteLocked: Bool
     let isWaking: Bool
+    let flyInProgress: CGFloat
     let wakeStatusText: String
     let hostSwitchTilt: Double
     let gyroPitch: Double
@@ -30,12 +31,29 @@ struct PhotorealLaptopHeroView: View {
 
     var body: some View {
         GeometryReader { geo in
-            // Preserve exact 4:3 geometry of `LaptopHeroPorcelain`; widen slightly on portrait so laptop fills ~86% visually
-            let rigW = min(geo.size.width * (isCompactCover ? 1.24 : 1.18), geo.size.height * 1.46)
+            // Preserve exact 4:3 geometry of `LaptopHeroPorcelain`.
+            // On compact outer Duo screen, keep laptop comfortably framed inside the width without clipping corners.
+            let widthMultiplier: CGFloat = isCompactCover ? 1.06 : 1.18
+            let heightMultiplier: CGFloat = isCompactCover ? 1.32 : 1.46
+            let rigW = min(geo.size.width * widthMultiplier, geo.size.height * heightMultiplier)
             let rigH = rigW * 0.75
 
-            let totalYaw = isWaking ? 0.0 : (gyroRoll + dragYaw + hostSwitchTilt)
-            let totalPitch = isWaking ? 0.0 : (-gyroPitch + dragPitch)
+            let p = max(0.0, min(1.0, flyInProgress))
+            let damp = Double(1.0 - p)
+            let totalYaw = (gyroRoll + dragYaw + hostSwitchTilt) * damp
+            let totalPitch = (-gyroPitch + dragPitch) * damp
+
+            // Exact 1:1 fly-in math: zoom the real laptop display glass (`51.72%` of rigW) smoothly onto full screen width,
+            // and lift so the display glass centers cleanly on the upper desktop stage!
+            let scrW = rigW * 0.5172
+            let scrH = rigH * 0.5218
+            let scrX = rigW * 0.2405
+            let scrY = rigH * 0.1430
+            let targetZoomScale = min(2.35, max(1.65, geo.size.width / max(1.0, scrW)))
+            let currentScale = 1.0 + (targetZoomScale - 1.0) * p
+            // Screen glass center relative to rig center is slightly above center (`~ -0.096 * rigH`);
+            // shift upward during fly-in so the display lands right in the upper desktop viewport.
+            let flyOffsetY = -(isCompactCover ? geo.size.height * 0.06 : geo.size.height * 0.14) * p
 
             ZStack {
                 ZStack(alignment: .topLeading) {
@@ -49,25 +67,21 @@ struct PhotorealLaptopHeroView: View {
                             LinearGradient(
                                 stops: [
                                     .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: isWaking ? 0.02 : 0.12),
-                                    .init(color: .black, location: isWaking ? 0.72 : 0.88),
-                                    .init(color: .clear, location: isWaking ? 0.95 : 1.0)
+                                    .init(color: .black, location: p > 0.1 ? 0.02 : 0.12),
+                                    .init(color: .black, location: p > 0.1 ? 0.72 : 0.88),
+                                    .init(color: .clear, location: p > 0.1 ? 0.96 : 1.0)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
+                        .opacity(Double(1.0 - max(0, (p - 0.55) / 0.45) * 0.65))
                         .allowsHitTesting(false)
 
                     // 2. Live Interactive Display Glass (mapped 1:1 to exact measured bezel coordinates)
-                    let scrX = rigW * 0.2405
-                    let scrY = rigH * 0.1430
-                    let scrW = rigW * 0.5172
-                    let scrH = rigH * 0.5218
-
-                    liveDisplaySurface(width: scrW, height: scrH)
+                    liveDisplaySurface(width: scrW, height: scrH, flyProgress: p)
                         .frame(width: scrW, height: scrH)
-                        .clipShape(RoundedRectangle(cornerRadius: max(3, scrW * 0.015), style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: max(1, scrW * 0.015 * (1.0 - p)), style: .continuous))
                         .offset(x: scrX, y: scrY)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -80,7 +94,7 @@ struct PhotorealLaptopHeroView: View {
                         }
 
                     // 3. Breathing Emerald Touch ID Sensor Ring dead-center over the real circular Touch ID key
-                    if activeHost != nil && !isWaking {
+                    if activeHost != nil && !isWaking && p < 0.08 {
                         Button {
                             TapticEngineManager.shared.mechKeyPress(isModifier: true)
                             onWakeDesktop()
@@ -102,7 +116,7 @@ struct PhotorealLaptopHeroView: View {
                     }
 
                     // 4. Per-part tactile feedback zones (keyboard & trackpad do NOT accidentally wake!)
-                    if !isWaking {
+                    if !isWaking && p < 0.08 {
                         Color.clear
                             .frame(width: rigW * 0.41, height: rigH * 0.11)
                             .contentShape(Rectangle())
@@ -123,6 +137,8 @@ struct PhotorealLaptopHeroView: View {
                     }
                 }
                 .frame(width: rigW, height: rigH)
+                .scaleEffect(currentScale)
+                .offset(y: flyOffsetY)
                 .rotation3DEffect(
                     .degrees(totalYaw),
                     axis: (x: 0, y: 1, z: 0),
@@ -136,7 +152,7 @@ struct PhotorealLaptopHeroView: View {
                 .gesture(
                     DragGesture(minimumDistance: 10)
                         .onChanged { val in
-                            guard !isWaking else { return }
+                            guard !isWaking && p < 0.08 else { return }
                             let nx = max(-1.0, min(1.0, Double(val.translation.width) / 140.0))
                             let ny = max(-1.0, min(1.0, Double(val.translation.height) / 140.0))
                             withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.85)) {
@@ -164,9 +180,10 @@ struct PhotorealLaptopHeroView: View {
     // MARK: - Live Screen Glass Content (Standby Lock / First-Boot Pairing / Waking)
 
     @ViewBuilder
-    private func liveDisplaySurface(width: CGFloat, height: CGFloat) -> some View {
+    private func liveDisplaySurface(width: CGFloat, height: CGFloat, flyProgress: CGFloat) -> some View {
+        let wakingFactor = max(flyProgress, isWaking ? 0.85 : 0.0)
         ZStack {
-            // Layer 1: Cached Real Windows Desktop (softly blurred in standby, sharpens smoothly on wake!)
+            // Layer 1: Cached Real Windows Desktop (softly blurred in standby, sharpens to 0px during fly-in!)
             Group {
                 if let snap = cachedSnapshot {
                     Image(uiImage: snap)
@@ -179,9 +196,8 @@ struct PhotorealLaptopHeroView: View {
                 }
             }
             .opacity(isRemoteLocked ? 0.16 : 1.0)
-            .blur(radius: isWaking ? 0.6 : 5.0)
-            .scaleEffect(isWaking ? 1.0 : 1.05)
-            .animation(.easeOut(duration: 0.55), value: isWaking)
+            .blur(radius: max(0.0, 4.8 * (1.0 - wakingFactor)))
+            .scaleEffect(1.0 + 0.05 * (1.0 - wakingFactor))
             .animation(.easeInOut(duration: 0.35), value: isRemoteLocked)
 
             // Layer 2: Lock Screen Veil or First-Boot Onboarding inside the real laptop glass
@@ -199,7 +215,7 @@ struct PhotorealLaptopHeroView: View {
 
                     TimelineView(.periodic(from: .now, by: 15)) { context in
                         Text(Self.clockString(for: context.date))
-                            .font(.system(size: max(22, width * 0.155), weight: .light, design: .rounded))
+                            .font(.system(size: max(20, width * 0.155), weight: .light, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(Color.white)
                             .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 3)
@@ -216,27 +232,27 @@ struct PhotorealLaptopHeroView: View {
                             .fill(isRemoteLocked ? LapDuoTheme.textSecondary : LapDuoTheme.emerald)
                             .frame(width: 5.5, height: 5.5)
                         Text(isRemoteLocked ? "\(host.formattedDeviceCode) · 已锁屏" : "\(host.formattedDeviceCode) · 免密直连")
-                            .font(.system(size: max(8, width * 0.029), weight: .medium, design: .monospaced))
+                            .font(.system(size: max(7.5, width * 0.029), weight: .medium, design: .monospaced))
                             .foregroundStyle(Color.white.opacity(0.94))
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
                     .background(
                         Capsule()
                             .fill(Color.black.opacity(0.58))
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
                     )
-                    .padding(.top, max(8, height * 0.05))
+                    .padding(.top, max(6, height * 0.05))
 
                     Spacer()
 
                     Text(isRemoteLocked ? "[ 轻触屏幕解锁并进入桌面 ]" : "[ 轻触屏幕直接进入桌面 ]")
-                        .font(.system(size: max(7.5, width * 0.027), weight: .regular, design: .monospaced))
+                        .font(.system(size: max(7.0, width * 0.027), weight: .regular, design: .monospaced))
                         .foregroundStyle(Color.white.opacity(0.82))
-                        .padding(.bottom, max(8, height * 0.045))
+                        .padding(.bottom, max(6, height * 0.045))
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .frame(width: width, height: height)
                 .background(
                     LinearGradient(
@@ -248,9 +264,8 @@ struct PhotorealLaptopHeroView: View {
                         endPoint: .bottom
                     )
                 )
-                .opacity(isWaking ? 0.0 : 1.0)
-                .offset(y: isWaking ? -18 : 0)
-                .animation(.easeOut(duration: 0.36), value: isWaking)
+                .opacity(Double(max(0.0, 1.0 - wakingFactor * 1.8)))
+                .offset(y: -18 * wakingFactor)
             } else {
                 firstBootInsideScreen(width: width, height: height)
             }
@@ -258,8 +273,8 @@ struct PhotorealLaptopHeroView: View {
             // Layer 3: Shifting Diagonal Studio Glass Reflection
             LinearGradient(
                 colors: [
-                    Color.white.opacity(isWaking ? 0.0 : 0.09),
-                    Color.white.opacity(isWaking ? 0.0 : 0.02),
+                    Color.white.opacity(Double(0.09 * (1.0 - wakingFactor))),
+                    Color.white.opacity(Double(0.02 * (1.0 - wakingFactor))),
                     Color.clear
                 ],
                 startPoint: .topLeading,
@@ -267,7 +282,7 @@ struct PhotorealLaptopHeroView: View {
             )
             .allowsHitTesting(false)
 
-            // Layer 4: Authentic Hardware Top Camera Notch
+            // Layer 4: Authentic Hardware Top Camera Notch (dissolves cleanly as you fly into desktop)
             VStack {
                 UnevenRoundedRectangle(
                     topLeadingRadius: 0,
@@ -277,6 +292,7 @@ struct PhotorealLaptopHeroView: View {
                 )
                 .fill(Color(red: 0.02, green: 0.024, blue: 0.03))
                 .frame(width: width * 0.115, height: max(5, height * 0.042))
+                .opacity(Double(max(0.0, 1.0 - wakingFactor * 1.5)))
                 Spacer()
             }
             .allowsHitTesting(false)

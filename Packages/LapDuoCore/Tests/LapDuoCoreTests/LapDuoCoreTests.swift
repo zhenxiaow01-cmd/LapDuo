@@ -24,6 +24,47 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertEqual(geo.cameraSafeTopInset, 40)
     }
 
+    func testClosedCoverScreenAlwaysResolvesToCoverCompactEvenWithForceLaptopSplit() {
+        let outerCanvas = CGSize(width: 360, height: 520)
+        let closedGeo = DuoLaptopGeometry.compute(
+            size: outerCanvas,
+            divisionRect: nil,
+            cameraOcclusionRect: nil,
+            hingeDegrees: 0.0,
+            isClosed: true,
+            forceLaptopSplit: true,
+            preferLaptopSplitWhenFlat: true
+        )
+        XCTAssertEqual(closedGeo.posture, .coverCompact)
+        XCTAssertNil(closedGeo.lowerDeckRect)
+
+        // Also when `isClosed` has not fired yet on narrow outer screen
+        let narrowGeo = DuoLaptopGeometry.compute(
+            size: outerCanvas,
+            divisionRect: nil,
+            cameraOcclusionRect: nil,
+            hingeDegrees: nil,
+            isClosed: false,
+            forceLaptopSplit: true,
+            preferLaptopSplitWhenFlat: true
+        )
+        XCTAssertEqual(narrowGeo.posture, .coverCompact)
+        XCTAssertNil(narrowGeo.lowerDeckRect)
+    }
+
+    func testTouchDragAndLockScreenEnvelopesEncodeCleanly() throws {
+        let moveEnv = LapDuoClientEnvelope.pointerAbsolute(nx: 0.0, ny: 0.25, clickButton: nil, action: .move)
+        XCTAssertEqual(moveEnv.type, "pointer_abs")
+        XCTAssertEqual(moveEnv.nx, 0.0)
+        XCTAssertEqual(moveEnv.action, "move")
+
+        let lockEnv = LapDuoClientEnvelope.lockScreen()
+        XCTAssertEqual(lockEnv.type, "lock_screen")
+
+        let cfgEnv = LapDuoClientEnvelope.setStreamConfig(fps: 35, quality: 80, mode: .desktop, preset: "hd")
+        XCTAssertEqual(cfgEnv.preset, "hd")
+    }
+
     func testNineDigitDeviceIDAndHEVCDirectoryRecordSealOpen() throws {
         let rec = AnywhereDirectoryRecord(
             hostName: "Office-PC",

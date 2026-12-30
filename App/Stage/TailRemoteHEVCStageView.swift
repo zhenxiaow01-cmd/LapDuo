@@ -62,6 +62,10 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
         }
         vid.muted = true;
         vid.playsInline = true;
+        vid.addEventListener('loadedmetadata', function() {
+          try { vid.play().catch(function(){}); } catch (_) {}
+        });
+        try { vid.play().catch(function(){}); } catch (_) {}
 
         function onFrame() {
           frameCount++;
@@ -104,7 +108,7 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
           if (!reportedPlaying || failed) {
             post({ state: 'failed' });
           }
-        }, 4500);
+        }, 6500);
       }
 
       if (document.readyState === 'loading') {

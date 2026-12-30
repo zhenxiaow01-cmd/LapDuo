@@ -9,6 +9,8 @@ struct AIMacroStripView: View {
     let posture: DuoLaptopPosture
     let hingeDegrees: Double?
 
+    @Binding var coverDeckMode: CoverCompactDeckMode
+    @Binding var isFullScreenDesktop: Bool
     @Binding var showDictationOverlay: Bool
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
@@ -37,7 +39,7 @@ struct AIMacroStripView: View {
 
     private var touchBarMainRow: some View {
         HStack(spacing: 6) {
-            // 1. Minimal live telemetry pill (emerald P2P/HEVC live beacon)
+            // 1. Minimal live telemetry pill (emerald P2P/HEVC live beacon; fixedSize prevents squashing!)
             HStack(spacing: 4) {
                 Circle()
                     .fill(LapDuoTheme.emerald)
@@ -45,7 +47,9 @@ struct AIMacroStripView: View {
                 Text("\(session.routeBadge) \(max(1, session.measuredFPS))f")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(LapDuoTheme.textPrimary)
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(
@@ -60,7 +64,7 @@ struct AIMacroStripView: View {
             // 2. Scrollable Flat OLED AI Macro Keycaps
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    if session.deckLayout == .trackpadOnly {
+                    if session.deckLayout == .trackpadOnly || (posture == .coverCompact && coverDeckMode != .fullKeyboard) {
                         Button {
                             TapticEngineManager.shared.mechKeyPress(isModifier: true)
                             showDictationOverlay = true
@@ -73,6 +77,7 @@ struct AIMacroStripView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(LapDuoTheme.textPrimary)
                             }
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 8)
                             .frame(height: 26)
                             .background(
@@ -89,18 +94,46 @@ struct AIMacroStripView: View {
                 }
             }
 
-            // 3. Right Compact Utility Icons (`⌨️` C-Deck toggle + `⏻ 休眠` + `⋯` Menu)
+            // 3. Right Compact Utility Icons (`⤢` Full-Screen Hide Keyboard + `⌨️` Layout + `⏻ 休眠` + `⋯` Menu)
             HStack(spacing: 4) {
                 Button {
                     TapticEngineManager.shared.mechKeyPress(isModifier: true)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                        session.deckLayout = (session.deckLayout == .laptopCDeck) ? .trackpadOnly : .laptopCDeck
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                        isFullScreenDesktop = true
                     }
                 } label: {
-                    Image(systemName: session.deckLayout == .laptopCDeck ? "keyboard.chevron.compact.down" : "keyboard")
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.emerald)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("隐藏键盘全屏显示桌面")
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                        if posture == .coverCompact {
+                            coverDeckMode = coverDeckMode.next
+                        } else {
+                            session.deckLayout = (session.deckLayout == .laptopCDeck) ? .trackpadOnly : .laptopCDeck
+                        }
+                    }
+                } label: {
+                    let icon = (posture == .coverCompact)
+                        ? coverDeckMode.iconName
+                        : (session.deckLayout == .laptopCDeck ? "keyboard.chevron.compact.down" : "keyboard")
+                    let tint = (posture == .coverCompact && coverDeckMode == .compactTrackpad) || (posture != .coverCompact && session.deckLayout == .trackpadOnly)
+                        ? LapDuoTheme.emerald
+                        : LapDuoTheme.textPrimary
+                    Image(systemName: icon)
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(session.deckLayout == .laptopCDeck ? LapDuoTheme.textPrimary : LapDuoTheme.emerald)
-                        .frame(width: 28, height: 26)
+                        .foregroundStyle(tint)
+                        .frame(width: 26, height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(LapDuoTheme.keycap)
@@ -110,18 +143,18 @@ struct AIMacroStripView: View {
 
                 Button {
                     TapticEngineManager.shared.trackpadPressDown()
-                    withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
-                        session.disconnect()
-                    }
+                    session.disconnect()
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "power")
                             .font(.system(size: 9.5, weight: .bold))
                         Text("休眠")
                             .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(LapDuoTheme.textPrimary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .frame(height: 26)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -135,6 +168,31 @@ struct AIMacroStripView: View {
                 .buttonStyle(.plain)
 
                 Menu {
+                    Button {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                            isFullScreenDesktop = true
+                        }
+                    } label: {
+                        Label("隐藏键盘 · 全屏显示桌面", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+
+                    Menu {
+                        ForEach(StreamQualityPreset.allCases, id: \.self) { preset in
+                            Button {
+                                settings.qualityPreset = preset
+                                session.setQualityPreset(preset, fps: settings.streamFPS, quality: settings.streamQuality)
+                            } label: {
+                                if settings.qualityPreset == preset {
+                                    Label("\(preset.title)（当前）", systemImage: "checkmark")
+                                } else {
+                                    Text(preset.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("画质模式：\(settings.qualityPreset.title)", systemImage: "sparkles.tv")
+                    }
+
                     Button {
                         let next: UpperStageMode = (session.upperMode == .desktop) ? .terminal : .desktop
                         session.setUpperMode(next, fps: settings.streamFPS, quality: settings.streamQuality)
@@ -153,11 +211,11 @@ struct AIMacroStripView: View {
                     }
 
                     Button {
-                        session.pointerMode = (session.pointerMode == .virtualPointer) ? .directTouch : .virtualPointer
+                        session.pointerMode = (session.pointerMode == .directTouch) ? .virtualPointer : .directTouch
                     } label: {
                         Label(
-                            session.pointerMode == .virtualPointer ? "上屏改为直触点按模式" : "上屏改为指针模式",
-                            systemImage: session.pointerMode == .virtualPointer ? "hand.tap" : "cursorarrow"
+                            session.pointerMode == .directTouch ? "屏幕触摸：已开启（点此关闭）" : "屏幕触摸：已关闭（点此开启）",
+                            systemImage: session.pointerMode == .directTouch ? "hand.tap.fill" : "hand.tap"
                         )
                     }
 
@@ -173,6 +231,12 @@ struct AIMacroStripView: View {
                         session.pushLocalClipboardToHost()
                     } label: {
                         Label("推送手机剪贴板到电脑", systemImage: "doc.on.clipboard")
+                    }
+
+                    Button {
+                        session.sendRemoteLockScreen()
+                    } label: {
+                        Label("锁定远程电脑屏幕 (Win+L)", systemImage: "lock")
                     }
 
                     Button {
@@ -199,6 +263,7 @@ struct AIMacroStripView: View {
                         )
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -222,7 +287,9 @@ struct AIMacroStripView: View {
                 Text(macro.title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(isFiring ? Color.black : LapDuoTheme.textPrimary)
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 9)
             .frame(height: 26)
             .background(

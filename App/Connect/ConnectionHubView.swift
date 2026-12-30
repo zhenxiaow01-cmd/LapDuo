@@ -14,6 +14,8 @@ struct ConnectionHubView: View {
     @ObservedObject var settings: LapDuoSettingsStore
     let posture: DuoLaptopPosture
     let hingeDegrees: Double?
+    let safeInsets: EdgeInsets
+    let flyInProgress: CGFloat
     @Binding var selectedHostIndex: Int
 
     @StateObject private var gyro = GyroParallaxMotion()
@@ -42,21 +44,23 @@ struct ConnectionHubView: View {
         return false
     }
 
-    private var isCompactCover: Bool {
-        posture == .coverCompact
+    private var isTransitioning: Bool {
+        isConnecting || flyInProgress > 0.02
     }
 
     var body: some View {
         GeometryReader { geo in
-            let sheetExpandedH = min(468, max(370, geo.size.height * 0.56))
-            let sheetPeekH: CGFloat = isCompactCover ? 56 : 64
+            let isCompactCover = posture == .coverCompact || min(geo.size.width, geo.size.height) < 500
+            let sheetExpandedH = min(isCompactCover ? 400 : 468, max(320, geo.size.height * (isCompactCover ? 0.62 : 0.56)))
+            let sheetPeekH: CGFloat = (isCompactCover ? 52 : 62) + min(20, safeInsets.bottom * 0.45)
             let collapsedOffset = max(0, sheetExpandedH - sheetPeekH)
             let rawOffset = (isSheetExpanded ? 0 : collapsedOffset) + sheetDragOffset
             let clampedOffset = min(collapsedOffset + 24, max(-12, rawOffset))
             let openProgress = collapsedOffset > 1 ? max(0, min(1, 1 - clampedOffset / collapsedOffset)) : 0
+            let p = max(0.0, min(1.0, flyInProgress))
 
             ZStack(alignment: .bottom) {
-                // 1. Seamless Warm Porcelain Studio Backdrop
+                // 1. Seamless Warm Porcelain Studio Backdrop (full edge-to-edge bleed)
                 LinearGradient(
                     colors: [LapDuoTheme.porcelainTop, LapDuoTheme.porcelainMid, LapDuoTheme.porcelainBot],
                     startPoint: .top,
@@ -64,35 +68,35 @@ struct ConnectionHubView: View {
                 )
                 .ignoresSafeArea()
 
-                // 2. Cinema Dark Transition Veil (cross-fades porcelain -> pure graphite during zoom fly-in!)
+                // 2. Cinema Dark Transition Veil (cross-fades porcelain -> pure graphite during 1:1 fly-in!)
                 LapDuoTheme.canvasBg
                     .ignoresSafeArea()
-                    .opacity(isConnecting ? 0.94 : 0.0)
-                    .animation(.easeInOut(duration: 0.48), value: isConnecting)
+                    .opacity(Double(min(0.98, p * 1.15)))
                     .allowsHitTesting(false)
 
                 // 3. Main Vertical Stage (Header + Photorealistic Laptop + 4-Circle Dock)
                 VStack(spacing: 0) {
-                    hardwareTopHeader
-                        .padding(.horizontal, isCompactCover ? 18 : 22)
-                        .padding(.top, isCompactCover ? 8 : 14)
-                        .opacity(isConnecting ? 0.0 : 1.0)
-                        .offset(y: isConnecting ? -18 : 0)
-                        .animation(.easeOut(duration: 0.32), value: isConnecting)
+                    hardwareTopHeader(isCompactCover: isCompactCover)
+                        .padding(.leading, max(isCompactCover ? 16 : 22, safeInsets.leading + 14))
+                        .padding(.trailing, max(isCompactCover ? 16 : 22, safeInsets.trailing + 14))
+                        .padding(.top, max(isCompactCover ? 10 : 14, safeInsets.top + 8))
+                        .opacity(Double(max(0.0, 1.0 - p * 2.2)))
+                        .offset(y: -22 * p)
 
-                    if case .failed(let msg) = session.state {
+                    if case .failed(let msg) = session.state, p < 0.1 {
                         errorPill(msg)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, max(16, safeInsets.trailing + 12))
                             .padding(.top, 8)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
-                    // Photorealistic Laptop Hero Stage (glides up when Half-Sheet opens; zooms 1:1 on wake!)
+                    // Photorealistic Laptop Hero Stage (glides up when Half-Sheet opens; flies 1:1 into desktop on wake!)
                     PhotorealLaptopHeroView(
                         activeHost: activeHost,
                         cachedSnapshot: activeHost.flatMap { session.lastSnapshot(for: $0) },
                         isRemoteLocked: isRemoteLockedPreview,
                         isWaking: isConnecting,
+                        flyInProgress: p,
                         wakeStatusText: currentWakeText,
                         hostSwitchTilt: hostSwitchTilt,
                         gyroPitch: gyro.pitchDegrees,
@@ -105,18 +109,16 @@ struct ConnectionHubView: View {
                         onFocusNineDigitPair: { openHalfSheetAndFocusPair() }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .scaleEffect(isConnecting ? 1.92 : (1.0 - openProgress * 0.22))
-                    .offset(y: isConnecting ? -22 : (-openProgress * min(92, geo.size.height * 0.11)))
-                    .animation(.spring(response: 0.66, dampingFraction: 0.86), value: isConnecting)
+                    .scaleEffect(1.0 - openProgress * (isCompactCover ? 0.16 : 0.22) * (1.0 - p))
+                    .offset(y: -openProgress * min(isCompactCover ? 62 : 92, geo.size.height * 0.10) * (1.0 - p))
 
                     // 4 Xiaomi-Auto Circular Quick Controls
-                    quickActionDock
-                        .padding(.horizontal, isCompactCover ? 16 : 24)
-                        .padding(.bottom, sheetPeekH + (isCompactCover ? 14 : 22))
-                        .opacity((isConnecting || openProgress > 0.35) ? 0.0 : Double(1.0 - openProgress * 2.2))
-                        .offset(y: isConnecting ? 34 : openProgress * 26)
-                        .allowsHitTesting(!isConnecting && !isSheetExpanded)
-                        .animation(.easeOut(duration: 0.3), value: isConnecting)
+                    quickActionDock(isCompactCover: isCompactCover)
+                        .padding(.horizontal, isCompactCover ? 14 : 24)
+                        .padding(.bottom, sheetPeekH + (isCompactCover ? 10 : 20))
+                        .opacity(Double(max(0.0, (1.0 - openProgress * 2.2) * (1.0 - p * 2.4))))
+                        .offset(y: openProgress * 24 + p * 38)
+                        .allowsHitTesting(!isTransitioning && !isSheetExpanded)
                 }
 
                 // 4. Transparent WorkBuddy Linear Step Indicator + Emerald Hinge Light Beam while Waking
@@ -126,7 +128,7 @@ struct ConnectionHubView: View {
                 }
 
                 // 5. Micro Toast Feedback
-                if let toast = microToast {
+                if let toast = microToast, !isTransitioning {
                     Text(toast)
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(Color.white)
@@ -135,17 +137,18 @@ struct ConnectionHubView: View {
                         .background(Capsule().fill(LapDuoTheme.porcelainInk.opacity(0.92)))
                         .shadow(color: Color.black.opacity(0.16), radius: 12, x: 0, y: 6)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 82)
+                        .padding(.top, max(72, safeInsets.top + 56))
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         .allowsHitTesting(false)
                 }
 
                 // 6. Draggable Pure-White Frosted Bottom Half-Sheet (WorkBuddy / 灵光 Ergonomics)
-                if !isConnecting {
+                if !isTransitioning {
                     bottomHalfSheet(
                         expandedHeight: sheetExpandedH,
                         collapsedOffset: collapsedOffset,
-                        currentOffset: clampedOffset
+                        currentOffset: clampedOffset,
+                        isCompactCover: isCompactCover
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -166,24 +169,30 @@ struct ConnectionHubView: View {
                 settings.upsertHost(payload)
                 selectedHostIndex = 0
                 isSheetExpanded = false
-                session.connect(payload: payload, preferTailscale: false, fps: settings.streamFPS, quality: settings.streamQuality)
+                session.connect(
+                    payload: payload,
+                    preferTailscale: false,
+                    fps: settings.streamFPS,
+                    quality: settings.streamQuality,
+                    preset: settings.qualityPreset
+                )
             }
         }
     }
 
     // MARK: - 1. Top Two-Line Hardware Header + Right Tabular Metric
 
-    private var hardwareTopHeader: some View {
+    private func hardwareTopHeader(isCompactCover: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: isCompactCover ? 4 : 6) {
                 if settings.savedHosts.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("折本")
-                            .font(.system(size: 22, weight: .semibold))
+                            .font(.system(size: isCompactCover ? 19 : 22, weight: .semibold))
                             .foregroundStyle(LapDuoTheme.porcelainInk)
                         Text("LAPDUO")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .tracking(1.6)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .tracking(1.5)
                             .foregroundStyle(LapDuoTheme.porcelainSoft)
                     }
                 } else {
@@ -209,7 +218,7 @@ struct ConnectionHubView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(host.hostName)
-                                            .font(.system(size: isCompactCover ? 17 : 20, weight: .semibold))
+                                            .font(.system(size: isCompactCover ? 16 : 20, weight: .semibold))
                                             .foregroundStyle(isSelected ? LapDuoTheme.porcelainInk : LapDuoTheme.porcelainInk.opacity(0.32))
                                             .lineLimit(1)
 
@@ -224,22 +233,22 @@ struct ConnectionHubView: View {
                     }
                 }
 
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(isRemoteLockedPreview ? LapDuoTheme.porcelainSoft : LapDuoTheme.emerald)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6.5, height: 6.5)
                         .shadow(color: isRemoteLockedPreview ? Color.clear : LapDuoTheme.emerald.opacity(0.45), radius: 4)
 
                     if let host = activeHost {
                         Text(isRemoteLockedPreview
-                             ? "已远程锁定 · \(host.formattedDeviceCode)"
+                             ? "已锁定 · \(host.formattedDeviceCode)"
                              : "P2P 免密就绪 · \(host.formattedDeviceCode)")
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: isCompactCover ? 10.5 : 11.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(LapDuoTheme.porcelainSoft)
                             .lineLimit(1)
                     } else {
                         Text("尚未绑定主力电脑 · 扫码或输 9 位码")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(LapDuoTheme.porcelainSoft)
                             .lineLimit(1)
                     }
@@ -248,49 +257,59 @@ struct ConnectionHubView: View {
 
             Spacer(minLength: 6)
 
-            // Right single hero metric (Xiaomi Auto style tabular number)
+            // Right single hero metric (shows real measured RTT once measured, or clean ready indicator)
             VStack(alignment: .trailing, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text("\(max(2, session.latencyMs))")
-                        .font(.system(size: isCompactCover ? 22 : 26, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
+                if session.hasMeasuredLatency {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text("\(max(1, session.latencyMs))")
+                            .font(.system(size: isCompactCover ? 19 : 25, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(LapDuoTheme.porcelainInk)
+                        Text("ms")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(LapDuoTheme.porcelainSoft)
+                    }
+                } else {
+                    Text(activeHost == nil ? "待绑定" : "就绪")
+                        .font(.system(size: isCompactCover ? 16 : 20, weight: .semibold))
                         .foregroundStyle(LapDuoTheme.porcelainInk)
-                    Text("ms")
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(LapDuoTheme.porcelainSoft)
                 }
-                Text(postureTagText)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                Text(postureTagText(isCompactCover: isCompactCover))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(LapDuoTheme.emeraldDeep)
             }
         }
     }
 
-    private var postureTagText: String {
+    private func postureTagText(isCompactCover: Bool) -> String {
+        if isCompactCover {
+            return "外屏 · 触控"
+        }
         if let deg = hingeDegrees {
             return "P2P · \(Int(deg.rounded()))°"
         }
-        return posture == .coverCompact ? "COVER · P2P" : "UDP P2P 直连"
+        return "UDP P2P 直连"
     }
 
     // MARK: - 2. Xiaomi-Auto 4-Circle Quick-Control Dock
 
-    private var quickActionDock: some View {
-        VStack(spacing: 12) {
+    private func quickActionDock(isCompactCover: Bool) -> some View {
+        VStack(spacing: isCompactCover ? 8 : 12) {
             Text(activeHost == nil
                  ? "点击上方电脑屏幕绑定你的第一台电脑"
-                 : "轻倾机身感受视差 · 点真实屏幕或 Touch ID 无缝入屏")
-                .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                 : (isCompactCover ? "点电脑屏幕一镜到底进入 · 桌面支持全屏直触" : "轻倾机身感受视差 · 点真实屏幕或 Touch ID 无缝入屏"))
+                .font(.system(size: isCompactCover ? 10 : 10.5, weight: .regular, design: .monospaced))
                 .foregroundStyle(LapDuoTheme.porcelainInk.opacity(0.45))
                 .lineLimit(1)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.80)
 
             HStack(spacing: 0) {
                 quickCircleButton(
                     icon: "display",
                     title: "进入桌面",
                     isPrimary: true,
-                    isToggled: false
+                    isToggled: false,
+                    isCompactCover: isCompactCover
                 ) {
                     if activeHost != nil {
                         wakeActiveHost(mode: .desktop)
@@ -303,7 +322,8 @@ struct ConnectionHubView: View {
                     icon: "terminal",
                     title: "直进终端",
                     isPrimary: false,
-                    isToggled: false
+                    isToggled: false,
+                    isCompactCover: isCompactCover
                 ) {
                     if activeHost != nil {
                         wakeActiveHost(mode: .terminal)
@@ -316,7 +336,8 @@ struct ConnectionHubView: View {
                     icon: "doc.on.clipboard",
                     title: "传剪贴板",
                     isPrimary: false,
-                    isToggled: false
+                    isToggled: false,
+                    isCompactCover: isCompactCover
                 ) {
                     guard let host = activeHost else {
                         openHalfSheetAndFocusPair()
@@ -332,6 +353,7 @@ struct ConnectionHubView: View {
                             preferTailscale: false,
                             fps: settings.streamFPS,
                             quality: settings.streamQuality,
+                            preset: settings.qualityPreset,
                             initialMode: .desktop,
                             onConnectedAction: {
                                 session.pushLocalClipboardToHost()
@@ -341,23 +363,35 @@ struct ConnectionHubView: View {
                 }
 
                 quickCircleButton(
-                    icon: isRemoteLockedPreview ? "lock.open" : "lock",
+                    icon: isRemoteLockedPreview ? "lock.fill" : "lock",
                     title: isRemoteLockedPreview ? "已锁屏" : "远程锁屏",
                     isPrimary: false,
-                    isToggled: isRemoteLockedPreview
+                    isToggled: isRemoteLockedPreview,
+                    isCompactCover: isCompactCover
                 ) {
                     guard let host = activeHost else {
                         openHalfSheetAndFocusPair()
                         return
                     }
+                    flashToast("正在远程锁定 \(host.hostName)...")
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        isRemoteLockedPreview.toggle()
+                        isRemoteLockedPreview = true
                     }
-                    if isRemoteLockedPreview {
-                        flashToast("已切换待机锁定 · 连接后可发送 Win+L")
-                    } else {
-                        flashToast("已恢复 \(host.hostName) 待机画面")
-                    }
+                    session.connect(
+                        payload: host,
+                        preferTailscale: false,
+                        fps: settings.streamFPS,
+                        quality: settings.streamQuality,
+                        preset: settings.qualityPreset,
+                        initialMode: .desktop,
+                        onConnectedAction: {
+                            session.sendRemoteLockScreen()
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 450_000_000)
+                                session.disconnect()
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -368,16 +402,17 @@ struct ConnectionHubView: View {
         title: String,
         isPrimary: Bool,
         isToggled: Bool,
+        isCompactCover: Bool,
         action: @escaping () -> Void
     ) -> some View {
         let filledDark = isPrimary || isToggled
-        let circleSize: CGFloat = isCompactCover ? 52 : 58
+        let circleSize: CGFloat = isCompactCover ? 48 : 58
 
         return Button {
             TapticEngineManager.shared.trackpadPressDown()
             action()
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: isCompactCover ? 6 : 8) {
                 ZStack {
                     Circle()
                         .fill(filledDark ? LapDuoTheme.porcelainInk : LapDuoTheme.porcelainCard)
@@ -399,14 +434,14 @@ struct ConnectionHubView: View {
                         )
 
                     Image(systemName: icon)
-                        .font(.system(size: isCompactCover ? 18 : 20, weight: .medium))
+                        .font(.system(size: isCompactCover ? 17 : 20, weight: .medium))
                         .foregroundStyle(
                             isToggled ? LapDuoTheme.emerald : (isPrimary ? Color.white : LapDuoTheme.porcelainInk)
                         )
                 }
 
                 Text(title)
-                    .font(.system(size: 12, weight: isPrimary ? .semibold : .medium))
+                    .font(.system(size: isCompactCover ? 11 : 12, weight: isPrimary ? .semibold : .medium))
                     .foregroundStyle(isPrimary ? LapDuoTheme.porcelainInk : LapDuoTheme.porcelainSoft)
             }
             .frame(maxWidth: .infinity)
@@ -419,7 +454,8 @@ struct ConnectionHubView: View {
     private func bottomHalfSheet(
         expandedHeight: CGFloat,
         collapsedOffset: CGFloat,
-        currentOffset: CGFloat
+        currentOffset: CGFloat,
+        isCompactCover: Bool
     ) -> some View {
         VStack(spacing: 0) {
             // Grabber Handle + Peek Header
@@ -606,6 +642,24 @@ struct ConnectionHubView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
+
+                        Divider().overlay(LapDuoTheme.porcelainLine)
+
+                        HStack {
+                            Text("跨网画质策略")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(LapDuoTheme.porcelainInk)
+                            Spacer()
+                            Picker("", selection: $settings.qualityPreset) {
+                                ForEach(StreamQualityPreset.allCases, id: \.self) { preset in
+                                    Text(preset.title).tag(preset)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .tint(LapDuoTheme.porcelainInk)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
 
                         Divider().overlay(LapDuoTheme.porcelainLine)
 
@@ -862,6 +916,7 @@ struct ConnectionHubView: View {
             preferTailscale: false,
             fps: settings.streamFPS,
             quality: settings.streamQuality,
+            preset: settings.qualityPreset,
             initialMode: mode
         )
     }
@@ -900,7 +955,7 @@ struct ConnectionHubView: View {
         withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
             isSheetExpanded = false
         }
-        session.connect(payload: payload, preferTailscale: false, fps: settings.streamFPS, quality: settings.streamQuality)
+        session.connect(payload: payload, preferTailscale: false, fps: settings.streamFPS, quality: settings.streamQuality, preset: settings.qualityPreset)
     }
 
     private func connectManualIP() {
@@ -916,7 +971,7 @@ struct ConnectionHubView: View {
         settings.upsertHost(payload)
         selectedHostIndex = 0
         isSheetExpanded = false
-        session.connect(payload: payload, preferTailscale: false, fps: settings.streamFPS, quality: settings.streamQuality)
+        session.connect(payload: payload, preferTailscale: false, fps: settings.streamFPS, quality: settings.streamQuality, preset: settings.qualityPreset)
     }
 
     private func flashToast(_ text: String) {

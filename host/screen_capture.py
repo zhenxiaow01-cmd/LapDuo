@@ -209,8 +209,15 @@ def _resize_bgr(bgr: np.ndarray, max_width: int) -> np.ndarray:
     return np.asarray(im, dtype=np.uint8)[:, :, ::-1]
 
 
-def _encode_jpeg_bgr(bgr: np.ndarray, quality: int) -> bytes:
-    q = max(25, min(92, int(quality)))
+def _encode_jpeg_bgr(bgr: np.ndarray, quality: int, chroma_444: bool = False) -> bytes:
+    q = max(30, min(94, int(quality)))
+    if chroma_444:
+        # 4:4:4 chroma subsampling (PIL subsampling=0) eliminates color smearing on small Chinese/English UI text!
+        rgb = bgr[:, :, ::-1]
+        im = Image.fromarray(rgb, mode="RGB")
+        out = io.BytesIO()
+        im.save(out, format="JPEG", quality=q, subsampling=0)
+        return out.getvalue()
     if HAS_CV2:
         ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), q])
         if ok:
@@ -331,20 +338,23 @@ class LDF2TileEncoder:
             or self._prev_bgr.shape != scaled.shape
         )
 
-        # Idle sharpness refinement: only on fast links (disabled on relay to avoid large burst frames)
+        # Idle sharpness refinement: 0.38s after motion pauses, snap crisp 4:4:4 Retina-grade text clarity!
         if (
             self.allow_refinement
             and not need_keyframe
             and self._needs_refinement
-            and (now - self._last_change_ts) >= 0.45
-            and jpeg_quality < 72
+            and (now - self._last_change_ts) >= 0.38
         ):
             self._prev_bgr = scaled
             self._last_cursor = (cx_u16, cy_u16)
             self._last_sent_ts = now
-            self._last_quality = 76
+            refine_q = 86 if jpeg_quality >= 72 else 82
+            self._last_quality = refine_q
             self._needs_refinement = False
-            jpeg = _encode_jpeg_bgr(scaled, 76)
+            jpeg = _encode_jpeg_bgr(scaled, refine_q, chroma_444=True)
+            # Safety guard: if 4:4:4 full-frame is huge (> 240 KB), re-encode at standard 4:2:0 q=84
+            if len(jpeg) > 240_000:
+                jpeg = _encode_jpeg_bgr(scaled, 84, chroma_444=False)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
                 flags=FLAG_CURSOR_VISIBLE | FLAG_IS_KEYFRAME,
@@ -358,8 +368,8 @@ class LDF2TileEncoder:
             self._last_change_ts = now
             self._last_sent_ts = now
             self._last_quality = jpeg_quality
-            self._needs_refinement = jpeg_quality < 66
-            jpeg = _encode_jpeg_bgr(scaled, jpeg_quality)
+            self._needs_refinement = True
+            jpeg = _encode_jpeg_bgr(scaled, max(64, jpeg_quality), chroma_444=False)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
                 flags=FLAG_CURSOR_VISIBLE | FLAG_IS_KEYFRAME,
@@ -410,12 +420,12 @@ class LDF2TileEncoder:
         self._last_change_ts = now
         self._last_sent_ts = now
         self._last_quality = jpeg_quality
-        self._needs_refinement = jpeg_quality < 68
+        self._needs_refinement = True
 
-        # If > 58% of screen changed, emit a clean single keyframe
+        # If > 58% of screen changed, emit a clean single keyframe (fast during scroll; refines to 4:4:4 0.38s after pause!)
         if (dirty_cells / max(1, total_cells)) > 0.58:
-            kf_q = max(52, min(74, jpeg_quality))
-            jpeg = _encode_jpeg_bgr(scaled, kf_q)
+            kf_q = max(62, min(78, jpeg_quality))
+            jpeg = _encode_jpeg_bgr(scaled, kf_q, chroma_444=False)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
                 flags=FLAG_CURSOR_VISIBLE | FLAG_IS_KEYFRAME,
@@ -423,12 +433,13 @@ class LDF2TileEncoder:
             )
 
         rects = _merge_dirty_grid(dirty_mask, self.tile_size, frame_w, frame_h)
-        # Dirty tiles are tiny (2-10 KB): boost quality (+14, floor 68) so text stays razor-sharp!
-        tile_q = min(82, max(68, jpeg_quality + 14))
+        # Dirty tiles are tiny (3-14 KB): boost quality (q78-88) + 4:4:4 chroma for small text regions so UI stays crystal-sharp!
+        tile_q = min(88, max(78, jpeg_quality + 10))
         encoded_tiles: list[tuple[int, int, int, int, bytes]] = []
         for x, y, w, h in rects:
             crop = scaled[y : y + h, x : x + w]
-            encoded_tiles.append((x, y, w, h, _encode_jpeg_bgr(crop, tile_q)))
+            use_444 = (w * h) <= 140_000
+            encoded_tiles.append((x, y, w, h, _encode_jpeg_bgr(crop, tile_q, chroma_444=use_444)))
 
         return self._pack_ldf2(
             screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
@@ -474,17 +485,17 @@ class AdaptiveFlowController:
     """Sliding-window `frame_ack` congestion control + EWMA RTT adaptive bitrate/resolution.
     Tracks ONLY genuinely sent unacked frames in `_unacked` (immune to skipped idle seq gaps!)."""
 
-    def __init__(self, supports_ack: bool = False, is_relay: bool = False, max_in_flight: int = 3) -> None:
+    def __init__(self, supports_ack: bool = False, is_relay: bool = False, max_in_flight: int = 4) -> None:
         self.supports_ack = supports_ack
         self.is_relay = is_relay
         self.max_in_flight = max(1, max_in_flight)
         self.last_sent_seq: int = 0
         self.last_acked_seq: int = 0
-        self.ewma_rtt_ms: float = 220.0 if is_relay else 45.0
+        self.ewma_rtt_ms: float = 190.0 if is_relay else 40.0
         self._unacked: dict[int, float] = {}
         self._last_send_ts: float = 0.0
-        # Keep crisp readable desktop width even on 4G relay (never crush down to blurry 864px!)
-        self._locked_width: int = 1200 if is_relay else 1440
+        # High-clarity default widths: 1920px native FHD on LAN/fast P2P, 1440px floor on relay (never blurry!)
+        self._locked_width: int = 1440 if is_relay else 1920
         self._last_width_change_ts: float = 0.0
         self.quality_preset: str = "auto"  # "auto" | "smooth" | "hd"
 
@@ -496,8 +507,9 @@ class AdaptiveFlowController:
         if not self.supports_ack:
             return True
         t = time.monotonic() if now is None else now
-        # Expire stale unacked entries older than 1.4s without deadlocking or falsely punishing RTT
-        stale_cutoff = t - 1.4
+        # Fast loss recovery: 0.45s on UDP P2P/LAN (0.95s on relay) so a single dropped UDP packet NEVER freezes 1.4s!
+        stale_window = 0.95 if self.is_relay else 0.45
+        stale_cutoff = t - stale_window
         for k in [seq for seq, ts in self._unacked.items() if ts < stale_cutoff]:
             self._unacked.pop(k, None)
         return len(self._unacked) < self.max_in_flight
@@ -538,25 +550,25 @@ class AdaptiveFlowController:
         rtt = self.ewma_rtt_ms
 
         if self.quality_preset == "hd":
-            w = 1440 if rtt < 160 else 1280
-            return (self._stabilize_width(w), min(84, max(70, requested_quality)), min(28, max(16, requested_fps)))
+            w = 1920 if rtt < 240 else 1600
+            return (self._stabilize_width(w), min(88, max(80, requested_quality)), min(32, max(20, requested_fps)))
 
         if self.quality_preset == "smooth":
-            w = 1200 if rtt < 160 else 1120
-            return (self._stabilize_width(w), 56 if rtt < 160 else 50, min(32, max(18, requested_fps)))
+            w = 1440 if rtt < 220 else 1366
+            return (self._stabilize_width(w), 68 if rtt < 200 else 62, min(42, max(24, requested_fps)))
 
-        # Auto AIMD profile: preserve sharp text (min 1152-1200px, q >= 54; dirty tiles auto-boost to q68-82!)
+        # Auto AIMD profile: preserve crisp 1440–1920px text clarity + dirty tiles auto-boost to q78-88 4:4:4!
         if self.is_relay:
-            if rtt < 260:
-                return (self._stabilize_width(1280), 60, min(20, requested_fps))
+            if rtt < 280:
+                return (self._stabilize_width(1536), 70, min(24, max(16, requested_fps)))
             if rtt < 500:
-                return (self._stabilize_width(1200), 56, min(16, requested_fps))
-            return (self._stabilize_width(1152), 54, min(14, requested_fps))
+                return (self._stabilize_width(1440), 66, min(20, max(14, requested_fps)))
+            return (self._stabilize_width(1366), 62, min(16, requested_fps))
 
-        if rtt < 60:
-            return (self._stabilize_width(1440), min(78, max(68, requested_quality)), min(35, max(24, requested_fps)))
-        if rtt < 160:
-            return (self._stabilize_width(1280), min(68, max(58, requested_quality)), min(26, requested_fps))
-        if rtt < 350:
-            return (self._stabilize_width(1200), 58, min(20, requested_fps))
-        return (self._stabilize_width(1152), 54, min(14, requested_fps))
+        if rtt < 85:
+            return (self._stabilize_width(1920), min(84, max(76, requested_quality)), min(42, max(30, requested_fps)))
+        if rtt < 190:
+            return (self._stabilize_width(1600), min(78, max(70, requested_quality)), min(34, max(24, requested_fps)))
+        if rtt < 360:
+            return (self._stabilize_width(1440), 68, min(26, requested_fps))
+        return (self._stabilize_width(1366), 64, min(18, requested_fps))

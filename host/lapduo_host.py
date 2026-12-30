@@ -145,11 +145,27 @@ def win32_move_relative(dx: float, dy: float) -> None:
 def win32_move_absolute(nx: float, ny: float) -> None:
     if not IS_WINDOWS:
         return
-    ax = int(min(1.0, max(0.0, nx)) * 65535)
-    ay = int(min(1.0, max(0.0, ny)) * 65535)
+    cx = min(1.0, max(0.0, nx))
+    cy = min(1.0, max(0.0, ny))
+    w = max(1, int(user32.GetSystemMetrics(0)))
+    h = max(1, int(user32.GetSystemMetrics(1)))
+    px = min(w - 1, max(0, int(round(cx * (w - 1)))))
+    py = min(h - 1, max(0, int(round(cy * (h - 1)))))
+    user32.SetCursorPos(px, py)
+    ax = int(cx * 65535)
+    ay = int(cy * 65535)
     inp = INPUT(type=INPUT_MOUSE)
     inp.u.mi = MOUSEINPUT(dx=ax, dy=ay, mouseData=0, dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, time=0, dwExtraInfo=0)
     win32_send_inputs([inp])
+
+
+def win32_lock_workstation() -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        return bool(user32.LockWorkStation())
+    except Exception:
+        return False
 
 
 def win32_mouse_button(button: str, action: str) -> None:
@@ -422,9 +438,9 @@ class RelayClientSession:
         self.authenticated = False
         self.last_active = time.monotonic()
         self.use_ldf2 = use_ldf2
-        self.encoder = LDF2TileEncoder(tile_size=64, allow_refinement=False)
+        self.encoder = LDF2TileEncoder(tile_size=64, allow_refinement=True)
         self.flow = AdaptiveFlowController(supports_ack=supports_ack, is_relay=True, max_in_flight=3)
-        self.stream_cfg = {"fps": 14 if use_ldf2 else 8, "quality": 50, "mode": "desktop", "max_width": 1024}
+        self.stream_cfg = {"fps": 22 if use_ldf2 else 10, "quality": 68, "mode": "desktop", "max_width": 1440}
         self.task: asyncio.Task | None = None
 
 
@@ -437,10 +453,10 @@ class P2PClientSession:
         self.last_active = time.monotonic()
         self.use_ldf2 = use_ldf2
         self.encoder = LDF2TileEncoder(tile_size=64, allow_refinement=True)
-        self.flow = AdaptiveFlowController(supports_ack=supports_ack, is_relay=False, max_in_flight=3)
-        # Direct domestic P2P starts in high-speed low-latency mode (typically 25-60ms RTT)
-        self.flow.ewma_rtt_ms = 55.0
-        self.stream_cfg = {"fps": 30, "quality": 70, "mode": "desktop", "max_width": 1440}
+        self.flow = AdaptiveFlowController(supports_ack=supports_ack, is_relay=False, max_in_flight=4)
+        # Direct domestic P2P starts in crisp low-latency mode (typically 20-55ms RTT)
+        self.flow.ewma_rtt_ms = 45.0
+        self.stream_cfg = {"fps": 36, "quality": 80, "mode": "desktop", "max_width": 1920}
         self.stream_task: asyncio.Task | None = None
         self.punch_task: asyncio.Task | None = None
         self.ps_proc: asyncio.subprocess.Process | None = None
@@ -503,9 +519,17 @@ class LapDuoHostServer:
         if mtype == "pointer_move":
             win32_move_relative(float(msg.get("dx") or 0.0), float(msg.get("dy") or 0.0))
         elif mtype == "pointer_abs":
-            win32_move_absolute(float(msg.get("nx") or 0.5), float(msg.get("ny") or 0.5))
-            if msg.get("button"):
-                win32_mouse_button(str(msg["button"]), str(msg.get("action") or "click"))
+            raw_nx = msg.get("nx")
+            raw_ny = msg.get("ny")
+            nx = 0.5 if raw_nx is None else float(raw_nx)
+            ny = 0.5 if raw_ny is None else float(raw_ny)
+            win32_move_absolute(nx, ny)
+            act = str(msg.get("action") or "click").lower()
+            if msg.get("button") and act != "move":
+                win32_mouse_button(str(msg["button"]), act)
+        elif mtype == "lock_screen":
+            ok = win32_lock_workstation()
+            await send_json_fn({"type": "toast", "message": "电脑已锁屏" if ok else "锁屏指令执行失败"})
         elif mtype == "mouse_button":
             win32_mouse_button(str(msg.get("button") or "left"), str(msg.get("action") or "click"))
         elif mtype == "scroll":
@@ -559,8 +583,8 @@ class LapDuoHostServer:
                 supports_ack = "frame_ack" in caps
                 sess = RelayClientSession(send_reply_bytes, use_ldf2=use_ldf2, supports_ack=supports_ack)
                 sess.authenticated = True
-                sess.stream_cfg["fps"] = min(20 if use_ldf2 else 12, max(4, int(msg.get("fps") or (16 if use_ldf2 else 8))))
-                sess.stream_cfg["quality"] = min(65, max(35, int(msg.get("quality") or 52)))
+                sess.stream_cfg["fps"] = min(26 if use_ldf2 else 14, max(6, int(msg.get("fps") or (22 if use_ldf2 else 10))))
+                sess.stream_cfg["quality"] = min(84, max(50, int(msg.get("quality") or 68)))
                 sess.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
                 self.relay_sessions[session_id] = sess
 
@@ -637,8 +661,8 @@ class LapDuoHostServer:
         elif mtype == "request_keyframe":
             sess.encoder.request_keyframe()
         elif mtype == "stream_config":
-            sess.stream_cfg["fps"] = min(20 if sess.use_ldf2 else 12, int(msg.get("fps") or 12))
-            sess.stream_cfg["quality"] = min(72, int(msg.get("quality") or 52))
+            sess.stream_cfg["fps"] = min(26 if sess.use_ldf2 else 14, int(msg.get("fps") or 20))
+            sess.stream_cfg["quality"] = min(86, int(msg.get("quality") or 68))
             sess.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
             preset = str(msg.get("preset") or "").lower()
             if preset in ("auto", "smooth", "hd"):
@@ -813,7 +837,7 @@ class LapDuoHostServer:
                                 if blob is not None:
                                     seq = next_seq
                                     ps.flow.mark_sent(seq, track_ack=(len(blob) > 24))
-                                    ps.endpoint.send_binary_frame(blob)
+                                    await ps.endpoint.send_binary_frame_paced(blob)
                             else:
                                 blob, digest = await loop.run_in_executor(None, capture_ldf1_frame_sync, max_w, qual, next_seq)
                                 now = time.monotonic()
@@ -822,9 +846,9 @@ class LapDuoHostServer:
                                     last_digest = digest
                                     last_sent = now
                                     ps.flow.mark_sent(seq)
-                                    ps.endpoint.send_binary_frame(blob)
-                            dt = 1.0 / max(8, min(40, target_fps))
-                            await asyncio.sleep(max(0.005, dt - (time.perf_counter() - t0)))
+                                    await ps.endpoint.send_binary_frame_paced(blob)
+                            dt = 1.0 / max(8, min(42, target_fps))
+                            await asyncio.sleep(max(0.004, dt - (time.perf_counter() - t0)))
                     except asyncio.CancelledError:
                         pass
 
@@ -1050,11 +1074,11 @@ class LapDuoHostServer:
         use_ldf2 = False
         is_tunneled = any(k in headers for k in ("x-forwarded-for", "cf-connecting-ip", "x-forwarded-host"))
         ldf2_encoder = LDF2TileEncoder(tile_size=64)
-        flow = AdaptiveFlowController(supports_ack=False, is_relay=False, max_in_flight=2)
+        flow = AdaptiveFlowController(supports_ack=False, is_relay=False, max_in_flight=4)
         if is_tunneled:
-            # Safe WAN slow-start: keep first keyframe compact (~30-45 KB) before first frame_ack measures true RTT
-            flow.ewma_rtt_ms = 200.0
-        stream_cfg = {"fps": 28, "quality": 68, "mode": "desktop", "max_width": 1440}
+            # Cloudflare tunnel starts crisp 1600px while measuring live RTT
+            flow.ewma_rtt_ms = 140.0
+        stream_cfg = {"fps": 36, "quality": 80, "mode": "desktop", "max_width": 1920}
         stop_event = asyncio.Event()
         ps_proc: asyncio.subprocess.Process | None = None
 

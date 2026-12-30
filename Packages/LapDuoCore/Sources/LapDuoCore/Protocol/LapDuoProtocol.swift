@@ -64,6 +64,7 @@ public enum RemoteButtonAction: String, Codable, Equatable, Sendable {
     case doubleClick = "double_click"
     case down
     case up
+    case move
 }
 
 public enum RemoteKeyModifier: String, Codable, CaseIterable, Hashable, Sendable {
@@ -386,14 +387,20 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         quality: Int,
         mode: UpperStageMode,
         wireModeOverride: String? = nil,
-        monitorId: Int? = nil
+        monitorId: Int? = nil,
+        preset: String? = nil
     ) -> LapDuoClientEnvelope {
         var env = LapDuoClientEnvelope(type: "stream_config")
         env.fps = fps
         env.quality = quality
         env.mode = wireModeOverride ?? mode.rawValue
         env.monitorId = monitorId
+        env.preset = preset
         return env
+    }
+
+    public static func lockScreen() -> LapDuoClientEnvelope {
+        LapDuoClientEnvelope(type: "lock_screen")
     }
 
     public static func listWindows() -> LapDuoClientEnvelope {

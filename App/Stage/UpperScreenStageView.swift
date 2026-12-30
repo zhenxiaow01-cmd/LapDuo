@@ -8,7 +8,7 @@ struct UpperScreenStageView: View {
     @ObservedObject var session: RemoteSessionClient
     let topCameraInset: CGFloat
 
-    @GestureState private var pinchMagnification: CGFloat = 1.0
+    @State private var manualPanOffset: CGSize = .zero
 
     var body: some View {
         ZStack {
@@ -22,6 +22,11 @@ struct UpperScreenStageView: View {
             }
         }
         .clipped()
+        .onChange(of: session.zoomScale) { _, newZoom in
+            if newZoom <= 1.02 {
+                manualPanOffset = .zero
+            }
+        }
     }
 
     // MARK: - 100% Unobstructed Dual-Engine Remote Desktop Stage
@@ -29,30 +34,30 @@ struct UpperScreenStageView: View {
     private var desktopCanvas: some View {
         GeometryReader { geo in
             let containerSize = geo.size
-            let effectiveZoom = min(4.0, max(1.0, session.zoomScale * pinchMagnification))
+            let effectiveZoom = min(4.0, max(1.0, session.zoomScale))
             let fittedRect = Self.aspectFitRect(content: session.remoteScreenSize, in: containerSize)
 
             let panOffset: CGSize = {
                 guard effectiveZoom > 1.02 else { return .zero }
                 let maxPanX = (fittedRect.width * (effectiveZoom - 1.0)) * 0.5
                 let maxPanY = (fittedRect.height * (effectiveZoom - 1.0)) * 0.5
-                let normOffsetX = 0.5 - session.cursorNormalized.x
-                let normOffsetY = 0.5 - session.cursorNormalized.y
                 return CGSize(
-                    width: max(-maxPanX, min(maxPanX, normOffsetX * fittedRect.width * (effectiveZoom - 1.0))),
-                    height: max(-maxPanY, min(maxPanY, normOffsetY * fittedRect.height * (effectiveZoom - 1.0)))
+                    width: max(-maxPanX, min(maxPanX, manualPanOffset.width)),
+                    height: max(-maxPanY, min(maxPanY, manualPanOffset.height))
                 )
             }()
 
             ZStack {
                 if session.currentFrameImage != nil || session.activeHEVCURL != nil {
                     ZStack(alignment: .topLeading) {
-                        // Base layer: LDF1 fallback frame (instant first frame while WebRTC negotiates, or 5G Relay active)
+                        // Base layer: LDF2/LDF1 live frame (or pre-seeded cached snapshot for ZERO black flash on entry!)
                         if let frame = session.currentFrameImage, !session.isHEVCPlaying {
                             Image(uiImage: frame)
                                 .resizable()
                                 .interpolation(.high)
                                 .frame(width: fittedRect.width, height: fittedRect.height)
+                                .blur(radius: session.hasReceivedLiveFrame ? 0 : 1.5)
+                                .animation(.easeOut(duration: 0.25), value: session.hasReceivedLiveFrame)
                         }
 
                         // Turbo layer: TailRemote 60-120fps Hardware WebRTC HEVC/H.264 stream
@@ -98,52 +103,61 @@ struct UpperScreenStageView: View {
                     .scaleEffect(effectiveZoom)
                     .offset(panOffset)
                     .position(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
-                    .contentShape(Rectangle())
-                    .gesture(directTouchAndZoomGesture(fittedRect: fittedRect, effectiveZoom: effectiveZoom, panOffset: panOffset, containerSize: containerSize))
+                    .allowsHitTesting(false)
+
+                    // Native multi-touch Direct Touchscreen Overlay (Tap, Double-Tap, Long-Press Right-Click, 1-Finger Drag, 2-Finger Scroll/Pan/Pinch)
+                    DirectTouchScreenOverlay(
+                        isDirectTouchEnabled: session.pointerMode == .directTouch,
+                        fittedRect: fittedRect,
+                        effectiveZoom: effectiveZoom,
+                        panOffset: panOffset,
+                        containerSize: containerSize,
+                        onTapClick: { nx, ny in
+                            session.sendDirectTouch(nx: nx, ny: ny, button: .left, action: .click)
+                        },
+                        onRightClick: { nx, ny in
+                            session.sendDirectTouch(nx: nx, ny: ny, button: .right, action: .click)
+                        },
+                        onDragStart: { nx, ny in
+                            session.sendDirectTouch(nx: nx, ny: ny, button: .left, action: .down)
+                        },
+                        onDragMove: { nx, ny in
+                            session.sendDirectTouchMove(nx: nx, ny: ny)
+                        },
+                        onDragEnd: { nx, ny in
+                            session.sendDirectTouch(nx: nx, ny: ny, button: .left, action: .up)
+                        },
+                        onScrollDelta: { dx, dy in
+                            session.sendScroll(dx: dx, dy: dy)
+                        },
+                        onPinchScaleChanged: { ratio in
+                            let nextZoom = min(4.0, max(1.0, session.zoomScale * ratio))
+                            session.zoomScale = nextZoom
+                            if nextZoom <= 1.02 {
+                                manualPanOffset = .zero
+                            }
+                        },
+                        onPanOffsetDelta: { delta in
+                            let maxPanX = (fittedRect.width * (effectiveZoom - 1.0)) * 0.5
+                            let maxPanY = (fittedRect.height * (effectiveZoom - 1.0)) * 0.5
+                            manualPanOffset = CGSize(
+                                width: max(-maxPanX, min(maxPanX, manualPanOffset.width + delta.width)),
+                                height: max(-maxPanY, min(maxPanY, manualPanOffset.height + delta.height))
+                            )
+                        }
+                    )
+                    .frame(width: containerSize.width, height: containerSize.height)
                 } else {
                     VStack(spacing: 10) {
                         ProgressView()
-                            .tint(LapDuoTheme.amber)
-                        Text("正在同步高刷远程桌面画面...")
+                            .tint(LapDuoTheme.emerald)
+                        Text("正在同步高清远程桌面画面...")
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .foregroundStyle(LapDuoTheme.textSecondary)
                     }
                 }
             }
         }
-    }
-
-    private func directTouchAndZoomGesture(
-        fittedRect: CGRect,
-        effectiveZoom: CGFloat,
-        panOffset: CGSize,
-        containerSize: CGSize
-    ) -> some Gesture {
-        let pinch = MagnificationGesture()
-            .updating($pinchMagnification) { value, state, _ in
-                state = value
-            }
-            .onEnded { value in
-                session.zoomScale = min(4.0, max(1.0, session.zoomScale * value))
-            }
-
-        let directTap = SpatialTapGesture()
-            .onEnded { event in
-                guard session.pointerMode == .directTouch else { return }
-                let center = CGPoint(x: containerSize.width * 0.5 + panOffset.width, y: containerSize.height * 0.5 + panOffset.height)
-                let scaledW = fittedRect.width * effectiveZoom
-                let scaledH = fittedRect.height * effectiveZoom
-                guard scaledW > 1, scaledH > 1 else { return }
-
-                let nx = (event.location.x - (center.x - scaledW * 0.5)) / scaledW
-                let ny = (event.location.y - (center.y - scaledH * 0.5)) / scaledH
-                if (0.0...1.0).contains(nx) && (0.0...1.0).contains(ny) {
-                    TapticEngineManager.shared.trackpadPressDown()
-                    session.sendDirectTouch(nx: Double(nx), ny: Double(ny), button: .left, action: .click)
-                }
-            }
-
-        return SimultaneousGesture(pinch, directTap)
     }
 
     // MARK: - 100% Unobstructed Remote Terminal Stage

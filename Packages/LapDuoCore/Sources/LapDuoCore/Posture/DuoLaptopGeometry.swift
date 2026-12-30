@@ -56,7 +56,9 @@ public struct DuoLaptopGeometry: Equatable, Sendable {
             return max(0, cam.maxY + 6)
         }()
 
-        if isClosed && !forceLaptopSplit {
+        // Physical closed cover display (`isClosed == true`) MUST ALWAYS resolve to `.coverCompact`
+        // regardless of `forceLaptopSplit`, so the compact outer Duo screen never gets crushed by a full 5-row keyboard split!
+        if isClosed {
             return DuoLaptopGeometry(
                 posture: .coverCompact,
                 canvasSize: size,
@@ -69,6 +71,20 @@ public struct DuoLaptopGeometry: Equatable, Sendable {
 
         let angle = hingeDegrees ?? 180.0
         let isHalfFoldAngle = angle < 160.0
+
+        // Compact narrow display (e.g., iPhone Duo outer cover display when `isClosed` hasn't reported yet,
+        // or standard narrow portrait iPhone without an active fold crease): use dedicated `.coverCompact` ergonomics.
+        let isCompactOuterCanvas = !isHalfFoldAngle && divisionRect == nil && min(size.width, size.height) < 500
+        if isCompactOuterCanvas {
+            return DuoLaptopGeometry(
+                posture: .coverCompact,
+                canvasSize: size,
+                upperStageRect: bounds,
+                lowerDeckRect: nil,
+                hingeCreaseRect: nil,
+                cameraSafeTopInset: cameraInset
+            )
+        }
 
         // 1. Hardware half-fold with active iOS 27 division region.
         if isHalfFoldAngle, let seam = divisionRect, seam.width > 0 || seam.height > 0 {

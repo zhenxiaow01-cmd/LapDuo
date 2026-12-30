@@ -23,7 +23,7 @@ final class RemoteSessionClient: ObservableObject {
     @Published var state: SessionConnectionState = .idle
     @Published var upperMode: UpperStageMode = .desktop
     @Published var deckLayout: LowerDeckLayout = .laptopCDeck
-    @Published var pointerMode: PointerInteractionMode = .virtualPointer
+    @Published var pointerMode: PointerInteractionMode = .directTouch
     @Published var routeBadge: String = "直连"
 
     // Dual-Engine Video State
@@ -32,9 +32,11 @@ final class RemoteSessionClient: ObservableObject {
     @Published var hevcCodecName: String = "HEVC"
 
     @Published var currentFrameImage: UIImage?
+    @Published var hasReceivedLiveFrame: Bool = false
     @Published var remoteScreenSize: CGSize = CGSize(width: 1920, height: 1080)
     @Published var cursorNormalized: CGPoint = CGPoint(x: 0.50, y: 0.50)
     @Published var zoomScale: CGFloat = 1.0
+    @Published var qualityPreset: StreamQualityPreset = .auto
 
     @Published var terminalLines: [String] = [
         "Windows PowerShell · LapDuo Remote Session Ready",
@@ -45,7 +47,8 @@ final class RemoteSessionClient: ObservableObject {
     @Published var activeMonitorId: Int = 0
 
     @Published var measuredFPS: Int = 0
-    @Published var latencyMs: Int = 8
+    @Published var latencyMs: Int = 0
+    @Published var hasMeasuredLatency: Bool = false
     @Published var statusToast: String?
     @Published var isDragLocked: Bool = false
     @Published var wakeStepIndex: Int = 0
@@ -90,8 +93,9 @@ final class RemoteSessionClient: ObservableObject {
     func connect(
         payload: HostPairingPayload,
         preferTailscale: Bool = false,
-        fps: Int = 24,
-        quality: Int = 70,
+        fps: Int = 35,
+        quality: Int = 80,
+        preset: StreamQualityPreset = .auto,
         initialMode: UpperStageMode = .desktop,
         onConnectedAction: (() -> Void)? = nil
     ) {
@@ -99,7 +103,11 @@ final class RemoteSessionClient: ObservableObject {
         activePayload = payload
         isSandboxMode = false
         upperMode = initialMode
+        qualityPreset = preset
         pendingOnConnectedAction = onConnectedAction
+        hasReceivedLiveFrame = false
+        // Pre-seed cached desktop frame immediately so the zoom fly-in NEVER flashes black!
+        currentFrameImage = lastSnapshot(for: payload)
         wakeStepIndex = 1
         ScreenAwakeGuard.shared.acquire(token: "remote-session")
 
@@ -116,7 +124,7 @@ final class RemoteSessionClient: ObservableObject {
             let formattedID = payload.formattedDeviceCode
             state = .connecting("正在寻址识别码 \(formattedID)...")
 
-            let directory = await AnywhereRelayTransport.resolveDirectory(deviceID: payload.deviceCode, timeoutSeconds: 3.5)
+            let directory = await AnywhereRelayTransport.resolveDirectory(deviceID: payload.deviceCode, timeoutSeconds: 3.2)
             if Task.isCancelled { return }
 
             var merged = payload
@@ -131,48 +139,66 @@ final class RemoteSessionClient: ObservableObject {
                 activePayload = merged
             }
 
-            var candidateRoutes: [(url: URL, label: String, timeout: Double)] = []
+            // Stage 1: Direct zero-hop routes ONLY (LAN + Tailscale) with fast timeout so away-from-home skips quickly!
+            var directRoutes: [(url: URL, label: String, timeout: Double)] = []
             if preferTailscale, let ts = merged.tailscaleHost, let tsURL = URL(string: "ws://\(ts):\(merged.port)/ws") {
-                candidateRoutes.append((tsURL, "Tailscale", 1.5))
+                directRoutes.append((tsURL, "Tailscale", 1.1))
             }
             if !merged.host.isEmpty, let lanURL = URL(string: "ws://\(merged.host):\(merged.port)/ws") {
-                candidateRoutes.append((lanURL, "局域网", 1.25))
+                directRoutes.append((lanURL, "局域网", 0.85))
             }
             if !preferTailscale, let ts = merged.tailscaleHost, let tsURL = URL(string: "ws://\(ts):\(merged.port)/ws") {
-                candidateRoutes.append((tsURL, "Tailscale", 1.4))
-            }
-            if let wss = merged.publicWssUrl, let pubURL = URL(string: wss) {
-                candidateRoutes.append((pubURL, "云隧道", 2.8))
+                directRoutes.append((tsURL, "Tailscale", 1.1))
             }
 
-            for candidate in candidateRoutes {
+            for candidate in directRoutes {
                 if Task.isCancelled { return }
                 wakeStepIndex = 2
-                state = .connecting("正在通过\(candidate.label)连接 \(formattedID)...")
+                state = .connecting("正在通过\(candidate.label)直连 \(formattedID)...")
                 if await tryDirectWebSocket(
                     url: candidate.url,
                     routeName: candidate.label,
                     payload: merged,
                     deviceName: deviceName,
-                    fps: candidate.label == "云隧道" ? min(fps, 20) : fps,
-                    quality: candidate.label == "云隧道" ? min(quality, 62) : quality,
+                    fps: max(fps, 35),
+                    quality: max(quality, 80),
                     timeoutSeconds: candidate.timeout
                 ) {
                     return
                 }
             }
 
-            // Primary Cross-LAN Path: Native Domestic UDP P2P Hole-Punching (STUN + X25519 + ChaCha20)
+            // Stage 2: PRIMARY Cross-Network Path — Native Domestic UDP P2P Hole-Punching (20-45ms domestic direct!)
+            // MUST run BEFORE overseas Cloudflare WSS tunnel so far-from-PC sessions stay razor-sharp & butter-smooth!
             if Task.isCancelled { return }
             wakeStepIndex = 2
             state = .connecting("正在进行国内 UDP P2P 打洞直连 (\(formattedID))...")
-            if await tryUDPP2PConnect(payload: merged, deviceName: deviceName, fps: max(fps, 28), quality: max(quality, 68)) {
+            if await tryUDPP2PConnect(payload: merged, deviceName: deviceName, fps: max(fps, 34), quality: max(quality, 78)) {
                 return
             }
 
+            // Stage 3: Fallback Cloudflare WSS Tunnel (only if strict carrier symmetric NAT blocked UDP P2P)
+            if let wss = merged.publicWssUrl, let pubURL = URL(string: wss) {
+                if Task.isCancelled { return }
+                wakeStepIndex = 3
+                state = .connecting("P2P 受限，切换高速云隧道 (\(formattedID))...")
+                if await tryDirectWebSocket(
+                    url: pubURL,
+                    routeName: "云隧道",
+                    payload: merged,
+                    deviceName: deviceName,
+                    fps: min(max(fps, 24), 28),
+                    quality: min(max(quality, 72), 78),
+                    timeoutSeconds: 3.2
+                ) {
+                    return
+                }
+            }
+
+            // Stage 4: Ultimate NAT-Proof Fallback — 5G WSS MQTT Relay
             if Task.isCancelled { return }
             wakeStepIndex = 3
-            state = .connecting("P2P 未直通，回退 5G 异地中继 (\(formattedID))...")
+            state = .connecting("正在建立 5G 异地中继通道 (\(formattedID))...")
             let relay = AnywhereRelayTransport(deviceID: merged.deviceCode)
             let opened = await relay.connect(
                 onBinaryFrame: { [weak self] data in
@@ -205,8 +231,8 @@ final class RemoteSessionClient: ObservableObject {
                 deviceToken: merged.trustedDeviceToken,
                 issueTrustToken: true,
                 deviceName: deviceName,
-                fps: 18,
-                quality: 54,
+                fps: 22,
+                quality: 68,
                 mode: upperMode
             ))
             startPingLoop()
@@ -340,6 +366,12 @@ final class RemoteSessionClient: ObservableObject {
                     self.state = .failed(reason)
                     ScreenAwakeGuard.shared.release(token: "remote-session")
                 }
+            },
+            onFrameDropped: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.state.isActive, !self.isHEVCPlaying else { return }
+                    self.send(.requestKeyframe())
+                }
             }
         )
 
@@ -347,7 +379,7 @@ final class RemoteSessionClient: ObservableObject {
             return false
         }
 
-        let myCandidates = await transport.discoverSTUNCandidates(timeoutSeconds: 2.0)
+        let myCandidates = await transport.discoverSTUNCandidates(timeoutSeconds: 1.5)
         if Task.isCancelled || myCandidates.isEmpty {
             transport.close()
             return false
@@ -416,6 +448,7 @@ final class RemoteSessionClient: ObservableObject {
     func notifyHEVCStreamPlaying(fps: Int, width: Int, height: Int) {
         let wasPlaying = isHEVCPlaying
         isHEVCPlaying = true
+        hasReceivedLiveFrame = true
         measuredFPS = fps
         if width > 0 && height > 0 {
             remoteScreenSize = CGSize(width: width, height: height)
@@ -423,7 +456,7 @@ final class RemoteSessionClient: ObservableObject {
         if !wasPlaying {
             routeBadge = "\(hevcCodecName)高刷"
             // Pause host Python ImageGrab JPEG loop so PC saves 100% duplicate capture CPU!
-            send(.setStreamConfig(fps: fps, quality: 70, mode: .desktop, wireModeOverride: "hevc_external", monitorId: activeMonitorId))
+            send(.setStreamConfig(fps: fps, quality: 80, mode: .desktop, wireModeOverride: "hevc_external", monitorId: activeMonitorId, preset: qualityPreset.rawValue))
         }
     }
 
@@ -432,10 +465,10 @@ final class RemoteSessionClient: ObservableObject {
         activeHEVCURL = nil
         if isHEVCPlaying {
             isHEVCPlaying = false
-            routeBadge = (relayTransport != nil) ? "5G中继" : "直连"
-            let effFPS = (relayTransport != nil) ? 10 : 24
-            let effQual = (relayTransport != nil) ? 52 : 70
-            send(.setStreamConfig(fps: effFPS, quality: effQual, mode: upperMode, monitorId: activeMonitorId))
+            routeBadge = (relayTransport != nil) ? "5G中继" : (p2pTransport != nil ? "P2P直连" : "局域网")
+            let effFPS = (relayTransport != nil) ? 20 : 35
+            let effQual = (relayTransport != nil) ? 68 : 80
+            send(.setStreamConfig(fps: effFPS, quality: effQual, mode: upperMode, monitorId: activeMonitorId, preset: qualityPreset.rawValue))
         }
     }
 
@@ -443,25 +476,47 @@ final class RemoteSessionClient: ObservableObject {
         if let codec, !codec.isEmpty {
             hevcCodecName = codec.uppercased().contains("HEVC") ? "HEVC" : "硬解"
         }
-        // Only engage LAN Direct WebRTC when we are actually on a direct LAN/Tailscale path (not external 5G relay)
-        if relayTransport == nil {
+        // Only engage LAN Direct WebRTC when we are actually on a local LAN / Tailscale direct path
+        if relayTransport == nil && p2pTransport == nil && routeBadge != "云隧道" {
             if routeBadge == "Tailscale", let ts = tailscaleUrl, let u = URL(string: ts) {
                 activeHEVCURL = u
                 return
             }
-            if let d = directUrl, let u = URL(string: d) {
+            if routeBadge == "局域网", let d = directUrl, let u = URL(string: d) {
                 activeHEVCURL = u
                 return
             }
         }
-        if let ts = tailscaleUrl, let u = URL(string: ts) {
-            activeHEVCURL = u
+    }
+
+    func setQualityPreset(_ preset: StreamQualityPreset, fps: Int = 35, quality: Int = 80) {
+        qualityPreset = preset
+        guard !isSandboxMode, state.isActive else { return }
+        let targetFPS: Int
+        let targetQ: Int
+        switch preset {
+        case .hd:
+            targetFPS = min(32, max(24, fps))
+            targetQ = 86
+        case .smooth:
+            targetFPS = min(40, max(32, fps))
+            targetQ = 66
+        case .auto:
+            targetFPS = max(32, fps)
+            targetQ = max(78, quality)
         }
+        if !isHEVCPlaying {
+            send(.setStreamConfig(fps: targetFPS, quality: targetQ, mode: upperMode, monitorId: activeMonitorId, preset: preset.rawValue))
+            send(.requestKeyframe())
+        }
+        showToast("已切换画质：\(preset.title)")
     }
 
     func startInteractiveSandbox() {
         disconnect(silent: true)
         isSandboxMode = true
+        hasReceivedLiveFrame = true
+        hasMeasuredLatency = true
         routeBadge = "沙盒"
         ScreenAwakeGuard.shared.acquire(token: "remote-session")
         remoteScreenSize = CGSize(width: 1440, height: 900)
@@ -483,8 +538,8 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     func disconnect(silent: Bool = false) {
-        // Persist latest desktop frame before tearing down so launch screen immediately mirrors the real desktop
-        if let frame = currentFrameImage, !isSandboxMode, let p = activePayload {
+        // Persist latest LIVE desktop frame before tearing down so launch screen immediately mirrors the real desktop
+        if hasReceivedLiveFrame, let frame = currentFrameImage, !isSandboxMode, let p = activePayload {
             let key = p.hasNineDigitID ? p.deviceCode : p.host
             LastFrameSnapshotCache.shared.save(frame, forKey: key)
         }
@@ -492,6 +547,7 @@ final class RemoteSessionClient: ObservableObject {
         connectTask = nil
         pendingOnConnectedAction = nil
         wakeStepIndex = 0
+        hasReceivedLiveFrame = false
         pingTimer?.invalidate()
         pingTimer = nil
         isDragLocked = false
@@ -590,12 +646,34 @@ final class RemoteSessionClient: ObservableObject {
         let clampedY = min(1.0, max(0.0, ny))
         cursorNormalized = CGPoint(x: clampedX, y: clampedY)
         if isSandboxMode {
-            sandboxAgentLogs.append(String(format: "[直触点击] 坐标 (%.0f, %.0f) %@", clampedX * remoteScreenSize.width, clampedY * remoteScreenSize.height, button == .right ? "右键" : "左键"))
+            let label = (button == .right) ? "右键" : (action == .doubleClick ? "双击" : "左键")
+            sandboxAgentLogs.append(String(format: "[触摸屏%@] (%.0f, %.0f)", label, clampedX * remoteScreenSize.width, clampedY * remoteScreenSize.height))
             trimSandboxLogs()
             renderSandboxDesktopFrame()
             return
         }
         send(.pointerAbsolute(nx: clampedX, ny: clampedY, clickButton: button, action: action))
+    }
+
+    func sendDirectTouchMove(nx: Double, ny: Double) {
+        lastLocalPointerInputAt = CACurrentMediaTime()
+        let clampedX = min(1.0, max(0.0, nx))
+        let clampedY = min(1.0, max(0.0, ny))
+        cursorNormalized = CGPoint(x: clampedX, y: clampedY)
+        if isSandboxMode {
+            renderSandboxDesktopFrame()
+            return
+        }
+        send(.pointerAbsolute(nx: clampedX, ny: clampedY, clickButton: nil, action: .move))
+    }
+
+    func sendRemoteLockScreen() {
+        if isSandboxMode {
+            showToast("沙盒模式已模拟锁屏")
+            return
+        }
+        send(.lockScreen())
+        showToast("已向电脑发送锁屏指令")
     }
 
     func sendMouseButton(_ button: RemoteMouseButton, action: RemoteButtonAction) {
@@ -814,6 +892,7 @@ final class RemoteSessionClient: ObservableObject {
                             patches: decodedPatches
                         ) {
                             self.currentFrameImage = composited
+                            self.hasReceivedLiveFrame = true
                         }
                         self.recordFrameArrival()
                     }
@@ -832,6 +911,7 @@ final class RemoteSessionClient: ObservableObject {
             }
             if !self.isHEVCPlaying {
                 self.currentFrameImage = image
+                self.hasReceivedLiveFrame = true
                 if parsed.screenWidth > 0 && parsed.screenHeight > 0 {
                     self.remoteScreenSize = CGSize(width: parsed.screenWidth, height: parsed.screenHeight)
                 }
@@ -920,6 +1000,12 @@ final class RemoteSessionClient: ObservableObject {
                 }
 
                 send(.listWindows())
+                if qualityPreset != .auto {
+                    send(.setStreamConfig(fps: 35, quality: 82, mode: upperMode, monitorId: activeMonitorId, preset: qualityPreset.rawValue))
+                }
+                // Fire immediate RTT ping so latency badge is real within 100ms
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                send(.ping(clientTs: nowMs))
                 if let action = pendingOnConnectedAction {
                     pendingOnConnectedAction = nil
                     Task { @MainActor in
@@ -931,6 +1017,7 @@ final class RemoteSessionClient: ObservableObject {
                 let msg = env.message ?? "访问码校验未通过"
                 disconnect(silent: true)
                 state = .failed(msg)
+                ScreenAwakeGuard.shared.release(token: "remote-session")
             }
 
         case "frame":
@@ -939,6 +1026,7 @@ final class RemoteSessionClient: ObservableObject {
                let imgData = Data(base64Encoded: b64),
                let img = UIImage(data: imgData) {
                 currentFrameImage = img
+                hasReceivedLiveFrame = true
                 if let cx = env.cursorNx, let cy = env.cursorNy {
                     cursorNormalized = CGPoint(x: cx, y: cy)
                 }
@@ -963,6 +1051,7 @@ final class RemoteSessionClient: ObservableObject {
             if let sent = env.clientTs {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 latencyMs = max(1, Int(nowMs - sent))
+                hasMeasuredLatency = true
             }
 
         case "toast":

@@ -474,6 +474,32 @@ class UDPP2PEndpoint:
             except Exception:
                 break
 
+    async def send_binary_frame_paced(self, frame_bytes: bytes) -> None:
+        """Micro-paced UDP fragment sender: spreads large keyframes across 4-packet mini-bursts (~0.4ms gap)
+        to prevent 5G/carrier NAT burst tail-drop while keeping tiny dirty-tile updates 0ms instant."""
+        if self.closed or not self._transport or not self._aead or not self.peer_addr or not frame_bytes:
+            return
+        self._frame_id = (self._frame_id + 1) & 0xFFFFFFFF
+        fid = self._frame_id
+        total = (len(frame_bytes) + FRAME_FRAG_PAYLOAD_MAX - 1) // FRAME_FRAG_PAYLOAD_MAX
+        if total > 512:
+            return
+        peer = self.peer_addr
+        for idx in range(total):
+            if self.closed or not self._transport:
+                break
+            start = idx * FRAME_FRAG_PAYLOAD_MAX
+            chunk = frame_bytes[start : start + FRAME_FRAG_PAYLOAD_MAX]
+            pt = struct.pack(FRAME_FRAG_HDR_FMT, fid, idx, total) + chunk
+            pkt = seal_packet(self._aead, self.is_host, PTYPE_FRAME_FRAG, 0, self._next_seq(), self.session_tag, pt)
+            try:
+                self._transport.sendto(pkt, peer)
+            except Exception:
+                break
+            # Micro-pace only for larger frames (> 8 packets / ~9 KB) to avoid overflowing 5G/router UDP burst buffers
+            if total > 8 and (idx & 3) == 3 and (idx + 1) < total:
+                await asyncio.sleep(0.0004)
+
     def _send_ctrl_ack(self, cseq: int) -> None:
         if self.closed or not self._transport or not self._aead or not self.peer_addr:
             return

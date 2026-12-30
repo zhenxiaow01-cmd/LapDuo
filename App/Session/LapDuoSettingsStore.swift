@@ -2,6 +2,20 @@ import Combine
 import Foundation
 import LapDuoCore
 
+enum StreamQualityPreset: String, CaseIterable, Codable {
+    case auto = "auto"
+    case hd = "hd"
+    case smooth = "smooth"
+
+    var title: String {
+        switch self {
+        case .auto: return "智能超清"
+        case .hd: return "原画超清"
+        case .smooth: return "极速流畅"
+        }
+    }
+}
+
 /// Persists saved remote Windows hosts, user-customized AI Macro buttons, and tactile preferences.
 /// Uses backward-compatible JSON keys so future app upgrades via 全能签 never lose saved hosts or macros.
 @MainActor
@@ -41,6 +55,14 @@ final class LapDuoSettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(streamQuality, forKey: Keys.streamQuality) }
     }
 
+    @Published var qualityPreset: StreamQualityPreset {
+        didSet { UserDefaults.standard.set(qualityPreset.rawValue, forKey: Keys.qualityPreset) }
+    }
+
+    @Published var coverDeckExpanded: Bool {
+        didSet { UserDefaults.standard.set(coverDeckExpanded, forKey: Keys.coverDeckExpanded) }
+    }
+
     private enum Keys {
         static let savedHosts = "com.lapduo.savedHosts.v1"
         static let aiMacros = "com.lapduo.aiMacros.v1"
@@ -50,6 +72,8 @@ final class LapDuoSettingsStore: ObservableObject {
         static let preferLaptopSplitWhenFlat = "com.lapduo.preferLaptopSplitWhenFlat.v1"
         static let streamFPS = "com.lapduo.streamFPS.v1"
         static let streamQuality = "com.lapduo.streamQuality.v1"
+        static let qualityPreset = "com.lapduo.qualityPreset.v1"
+        static let coverDeckExpanded = "com.lapduo.coverDeckExpanded.v1"
     }
 
     init() {
@@ -92,10 +116,20 @@ final class LapDuoSettingsStore: ObservableObject {
         }
 
         let fps = defaults.integer(forKey: Keys.streamFPS)
-        self.streamFPS = (fps >= 5 && fps <= 60) ? fps : 24
+        self.streamFPS = (fps >= 20 && fps <= 60) ? max(fps, 32) : 35
 
         let qual = defaults.integer(forKey: Keys.streamQuality)
-        self.streamQuality = (qual >= 25 && qual <= 95) ? qual : 70
+        self.streamQuality = (qual >= 55 && qual <= 95) ? max(qual, 78) : 80
+
+        let rawPreset = defaults.string(forKey: Keys.qualityPreset) ?? StreamQualityPreset.auto.rawValue
+        self.qualityPreset = StreamQualityPreset(rawValue: rawPreset) ?? .auto
+
+        if defaults.object(forKey: Keys.coverDeckExpanded) != nil {
+            self.coverDeckExpanded = defaults.bool(forKey: Keys.coverDeckExpanded)
+        } else {
+            // Default compact cover mode gives ~74% screen to direct-touch remote desktop + compact trackpad below
+            self.coverDeckExpanded = false
+        }
     }
 
     func upsertHost(_ payload: HostPairingPayload) {
