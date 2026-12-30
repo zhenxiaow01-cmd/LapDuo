@@ -13,54 +13,31 @@ struct AIMacroStripView: View {
     @Binding var isFullScreenDesktop: Bool
     @Binding var showFloatingMiniKeyboard: Bool
     @Binding var showDictationOverlay: Bool
+    var onRequestChineseSpotlight: () -> Void
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
 
     @State private var firedMacroId: String?
-    @State private var promptDraft = ""
-    @FocusState private var isPromptFieldFocused: Bool
 
     var body: some View {
-        ZStack {
-            if showDictationOverlay {
-                inlineDictationBar
-            } else {
-                touchBarMainRow
+        touchBarMainRow
+            .frame(height: 30)
+            .onChange(of: showDictationOverlay) { _, active in
+                if active {
+                    // Route Chinese/Voice dictation cleanly to the keyboard-aware 44pt Spotlight bar
+                    // so the iOS system keyboard NEVER covers the TextField on outer or inner screens!
+                    showDictationOverlay = false
+                    onRequestChineseSpotlight()
+                }
             }
-        }
-        .frame(height: 30)
-        .onChange(of: showDictationOverlay) { _, active in
-            if active {
-                isPromptFieldFocused = true
-            }
-        }
     }
 
     // MARK: - Sleek Single-Row `30pt` OLED TouchBar
 
     private var touchBarMainRow: some View {
         HStack(spacing: 6) {
-            // 1. Minimal live telemetry pill (emerald P2P/HEVC live beacon; fixedSize prevents squashing!)
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(LapDuoTheme.emerald)
-                    .frame(width: 5.5, height: 5.5)
-                Text("\(session.routeBadge) \(max(1, session.measuredFPS))f")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(LapDuoTheme.emerald.opacity(0.14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(LapDuoTheme.emerald.opacity(0.32), lineWidth: 0.6)
-                    )
-            )
+            // 1. Isolated live telemetry pill (observes ONLY `videoStage.measuredFPS` — zero parent re-renders!)
+            TelemetryRouteBadgeView(routeBadge: session.routeBadge, stage: session.videoStage)
 
             // 2. Scrollable Flat OLED AI Macro Keycaps
             ScrollView(.horizontal, showsIndicators: false) {
@@ -68,7 +45,7 @@ struct AIMacroStripView: View {
                     if session.deckLayout == .trackpadOnly || (posture == .coverCompact && coverDeckMode != .fullKeyboard) {
                         Button {
                             TapticEngineManager.shared.mechKeyPress(isModifier: true)
-                            showDictationOverlay = true
+                            onRequestChineseSpotlight()
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "mic.fill")
@@ -316,76 +293,33 @@ struct AIMacroStripView: View {
         }
         .buttonStyle(.plain)
     }
+}
 
-    // MARK: - Temporary Single-Row Chinese / Voice Direct-Inject Overlay (Auto-Closes After Send)
+/// Isolated micro-view for the live FPS telemetry badge so 1Hz FPS updates never invalidate the TouchBar or keyboard.
+private struct TelemetryRouteBadgeView: View {
+    let routeBadge: String
+    @ObservedObject var stage: RemoteVideoStageModel
 
-    private var inlineDictationBar: some View {
-        HStack(spacing: 5) {
-            Button {
-                isPromptFieldFocused = false
-                showDictationOverlay = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(LapDuoTheme.textSecondary)
-                    .frame(width: 26, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(LapDuoTheme.keycap))
-            }
-            .buttonStyle(.plain)
-
-            TextField("输入或语音说出中文，直发电脑输入框...", text: $promptDraft)
-                .focused($isPromptFieldFocused)
-                .font(.system(size: 12.5))
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(LapDuoTheme.emerald)
+                .frame(width: 5.5, height: 5.5)
+            Text("\(routeBadge) \(max(1, stage.measuredFPS))f")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundStyle(LapDuoTheme.textPrimary)
-                .submitLabel(.send)
-                .onSubmit {
-                    submitPrompt(withEnter: true)
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(LapDuoTheme.emerald.opacity(0.14))
+                .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.black.opacity(0.65))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(LapDuoTheme.cyan.opacity(0.45), lineWidth: 0.8)
-                        )
+                        .strokeBorder(LapDuoTheme.emerald.opacity(0.32), lineWidth: 0.6)
                 )
-
-            Button {
-                submitPrompt(withEnter: false)
-            } label: {
-                Text("填入")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LapDuoTheme.textPrimary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(LapDuoTheme.keycap))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                submitPrompt(withEnter: true)
-            } label: {
-                Text("发送⏎")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(LapDuoTheme.amber))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func submitPrompt(withEnter: Bool) {
-        let trimmed = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            TapticEngineManager.shared.aiMacroFire()
-            session.injectPromptText(trimmed, submitEnter: withEnter)
-            promptDraft = ""
-        }
-        isPromptFieldFocused = false
-        showDictationOverlay = false
+        )
     }
 }

@@ -15,6 +15,7 @@ final class RemoteVideoStageModel: ObservableObject {
     @Published var isTrackpadPointerActive: Bool = false
     @Published var activeHEVCURL: URL?
     @Published var isHEVCPlaying: Bool = false
+    @Published var measuredFPS: Int = 0
 }
 
 /// Thread-safe background LDF2 dirty-tile compositor running completely off the Main Thread.

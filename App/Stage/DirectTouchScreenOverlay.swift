@@ -105,6 +105,8 @@ final class DirectTouchScreenUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Dismiss any active iOS software keyboard immediately when user touches the remote desktop!
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let wasEmpty = activeTouches.isEmpty
         activeTouches.formUnion(touches)
 

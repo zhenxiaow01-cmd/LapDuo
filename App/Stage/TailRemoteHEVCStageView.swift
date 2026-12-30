@@ -21,7 +21,7 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
           padding: 0 !important;
           width: 100vw !important;
           height: 100vh !important;
-          background: #000000 !important;
+          background: transparent !important;
           overflow: hidden !important;
         }
         #viewer > :not(#stage) {

@@ -83,10 +83,10 @@ struct UpperScreenStageView: View {
                         }
 
                         // Proportional vector cursor overlay:
-                        // - Always shown in LDF2/LDF1 mode (`!session.isHEVCPlaying`).
+                        // - Always shown in LDF2/LDF1 mode (`!stage.isHEVCPlaying`).
                         // - Also shown during TailRemote HEVC whenever the user slides the trackpad or touches (`isTrackpadPointerActive`)
                         //   so the mouse NEVER disappears when Windows DXGI hides the hardware pointer!
-                        if !session.isHEVCPlaying || stage.isTrackpadPointerActive {
+                        if !stage.isHEVCPlaying || stage.isTrackpadPointerActive {
                             let rawCursorH = fittedRect.height * (22.0 / max(480.0, stage.remoteScreenSize.height))
                             let cursorH = min(13.5, max(9.5, rawCursorH)) / effectiveZoom
                             let cursorW = cursorH * 0.65

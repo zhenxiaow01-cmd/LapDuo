@@ -41,6 +41,7 @@ struct LapDuoRootView: View {
     @State private var coverDeckMode: CoverCompactDeckMode = .compactTrackpad
     @State private var isFullScreenDesktop: Bool = false
     @State private var showFloatingMiniKeyboard: Bool = false
+    @State private var autoFocusChineseSpotlight: Bool = false
 
     // Continuous Single-Stage Camera Fly-In Animation State
     @State private var flyInProgress: CGFloat = 0.0
@@ -202,6 +203,7 @@ struct LapDuoRootView: View {
         case .idle:
             isFullScreenDesktop = false
             showFloatingMiniKeyboard = false
+            autoFocusChineseSpotlight = false
             if oldState.isActive {
                 // Reverse fly-out: desktop zooms smoothly back into the real Space-Black laptop bezel!
                 flyInProgress = 1.0
@@ -295,6 +297,12 @@ struct LapDuoRootView: View {
                         coverDeckMode: $coverDeckMode,
                         isFullScreenDesktop: $isFullScreenDesktop,
                         showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
+                        onRequestChineseSpotlight: {
+                            autoFocusChineseSpotlight = true
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                showFloatingMiniKeyboard = true
+                            }
+                        },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
                         onOpenMacroEditor: { showMacroEditor = true }
                     )
@@ -312,6 +320,12 @@ struct LapDuoRootView: View {
                         coverDeckMode: $coverDeckMode,
                         isFullScreenDesktop: $isFullScreenDesktop,
                         showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
+                        onRequestChineseSpotlight: {
+                            autoFocusChineseSpotlight = true
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                showFloatingMiniKeyboard = true
+                            }
+                        },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
                         onOpenMacroEditor: { showMacroEditor = true }
                     )
@@ -407,11 +421,12 @@ struct LapDuoRootView: View {
                 .frame(width: fullSize.width, height: fullSize.height)
             }
 
-            // 4. Floating Mini Virtual Keyboard (Option A default + 1-tap Option B switch + 44pt Spotlight bar)
-            if showFloatingMiniKeyboard && (isFullScreenDesktop || layout.lowerDeckRect == nil) {
+            // 4. Floating Mini Virtual Keyboard (works cleanly in Full-Screen, Outer Cover, AND Split Chinese Spotlight!)
+            if showFloatingMiniKeyboard {
                 FloatingMiniKeyboardOverlay(
                     session: session,
                     isPresented: $showFloatingMiniKeyboard,
+                    autoFocusChinese: $autoFocusChineseSpotlight,
                     containerSize: fullSize,
                     safeInsets: safeInsets,
                     bottomClearance: isFullScreenDesktop ? max(54, safeInsets.bottom + 48) : max(14, safeInsets.bottom + 8)

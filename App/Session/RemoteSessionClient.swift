@@ -72,7 +72,14 @@ final class RemoteSessionClient: ObservableObject {
     @Published var monitors: [RemoteMonitorInfo] = []
     @Published var activeMonitorId: Int = 0
 
-    @Published var measuredFPS: Int = 0
+    var measuredFPS: Int {
+        get { videoStage.measuredFPS }
+        set {
+            if videoStage.measuredFPS != newValue {
+                videoStage.measuredFPS = newValue
+            }
+        }
+    }
     @Published var latencyMs: Int = 0
     @Published var hasMeasuredLatency: Bool = false
     @Published var statusToast: String?
@@ -1079,8 +1086,12 @@ final class RemoteSessionClient: ObservableObject {
         case "pong":
             if let sent = env.clientTs {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                latencyMs = max(1, Int(nowMs - sent))
-                hasMeasuredLatency = true
+                let newLatency = max(1, Int(nowMs - sent))
+                // Only publish on meaningful change (>= 4ms) or first measurement to avoid 2.5s root invalidation churn
+                if !hasMeasuredLatency || abs(newLatency - latencyMs) >= 4 {
+                    latencyMs = newLatency
+                    hasMeasuredLatency = true
+                }
             }
 
         case "toast":

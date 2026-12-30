@@ -20,6 +20,7 @@ struct LowerDeckContainerView: View {
     @Binding var isFullScreenDesktop: Bool
     @Binding var showFloatingMiniKeyboard: Bool
 
+    var onRequestChineseSpotlight: () -> Void
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
 
@@ -44,6 +45,7 @@ struct LowerDeckContainerView: View {
                     isFullScreenDesktop: $isFullScreenDesktop,
                     showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
                     showDictationOverlay: $showDictationOverlay,
+                    onRequestChineseSpotlight: onRequestChineseSpotlight,
                     onOpenWindowSwitcher: onOpenWindowSwitcher,
                     onOpenMacroEditor: onOpenMacroEditor
                 )

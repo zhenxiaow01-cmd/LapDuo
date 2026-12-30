@@ -63,6 +63,7 @@ enum FloatingKeyboardOpacityLevel: Int, CaseIterable {
 struct FloatingMiniKeyboardOverlay: View {
     @ObservedObject var session: RemoteSessionClient
     @Binding var isPresented: Bool
+    @Binding var autoFocusChinese: Bool
     let containerSize: CGSize
     let safeInsets: EdgeInsets
     let bottomClearance: CGFloat
@@ -130,10 +131,29 @@ struct FloatingMiniKeyboardOverlay: View {
             let bc = max(bottomClearance, systemKeyboardHeight + 10)
             settledOffset = clampOffset(settledOffset, cardWidth: computeCardWidth(), cardHeight: estimatedCardHeight(), activeBottomClearance: bc)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+        .onAppear {
+            if autoFocusChinese {
+                mode = .spotlightBar
+                autoFocusChinese = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    isChineseFieldFocused = true
+                }
+            }
+        }
+        .onChange(of: autoFocusChinese) { _, shouldFocus in
+            if shouldFocus {
+                mode = .spotlightBar
+                autoFocusChinese = false
+                isChineseFieldFocused = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             if let rect = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                let overlap = max(0, containerSize.height - rect.minY)
+                let resolved = overlap > 40 ? min(rect.height, overlap) : 0
                 withAnimation(.easeOut(duration: 0.22)) {
-                    systemKeyboardHeight = max(0, rect.height)
+                    systemKeyboardHeight = resolved
                 }
             }
         }
