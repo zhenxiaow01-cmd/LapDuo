@@ -1,5 +1,6 @@
 import LapDuoCore
 import SwiftUI
+import UIKit
 
 /// Visual style modes for the zero-resize Floating Mini Virtual Keyboard:
 /// - `.spotlightBar`: Ultra-slim `44pt` single-line Chinese/Voice + quick keys bar (~94% desktop visible! Default!)
@@ -77,6 +78,9 @@ struct FloatingMiniKeyboardOverlay: View {
     // Free drag offset relative to default bottom-anchored position (persists while open; clamped inside screen!)
     @State private var settledOffset: CGSize = .zero
     @State private var liveDragDelta: CGSize = .zero
+    // Tracks native iOS software keyboard height locally so ONLY the Spotlight bar lifts cleanly above it
+    // without causing LapDuoRootView or the remote video stage to resize or flash black!
+    @State private var systemKeyboardHeight: CGFloat = 0
 
     private let alphaRow1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
     private let alphaRow2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
@@ -98,10 +102,12 @@ struct FloatingMiniKeyboardOverlay: View {
     var body: some View {
         let cardWidth = computeCardWidth()
         let estHeight = estimatedCardHeight()
+        let effectiveBottomClearance = max(bottomClearance, systemKeyboardHeight + 10)
         let clampedOffset = clampOffset(
             CGSize(width: settledOffset.width + liveDragDelta.width, height: settledOffset.height + liveDragDelta.height),
             cardWidth: cardWidth,
-            cardHeight: estHeight
+            cardHeight: estHeight,
+            activeBottomClearance: effectiveBottomClearance
         )
 
         VStack {
@@ -117,11 +123,24 @@ struct FloatingMiniKeyboardOverlay: View {
             }
             .frame(width: cardWidth)
             .offset(x: clampedOffset.width, y: clampedOffset.height)
-            .padding(.bottom, bottomClearance)
+            .padding(.bottom, effectiveBottomClearance)
         }
         .frame(width: containerSize.width, height: containerSize.height)
         .onChange(of: containerSize) { _, _ in
-            settledOffset = clampOffset(settledOffset, cardWidth: computeCardWidth(), cardHeight: estimatedCardHeight())
+            let bc = max(bottomClearance, systemKeyboardHeight + 10)
+            settledOffset = clampOffset(settledOffset, cardWidth: computeCardWidth(), cardHeight: estimatedCardHeight(), activeBottomClearance: bc)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            if let rect = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    systemKeyboardHeight = max(0, rect.height)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.20)) {
+                systemKeyboardHeight = 0
+            }
         }
     }
 
@@ -660,7 +679,8 @@ struct FloatingMiniKeyboardOverlay: View {
                     height: settledOffset.height + val.translation.height
                 )
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    settledOffset = clampOffset(next, cardWidth: computeCardWidth(), cardHeight: estimatedCardHeight())
+                    let bc = max(bottomClearance, systemKeyboardHeight + 10)
+                    settledOffset = clampOffset(next, cardWidth: computeCardWidth(), cardHeight: estimatedCardHeight(), activeBottomClearance: bc)
                     liveDragDelta = .zero
                 }
             }
@@ -689,10 +709,10 @@ struct FloatingMiniKeyboardOverlay: View {
         }
     }
 
-    private func clampOffset(_ raw: CGSize, cardWidth: CGFloat, cardHeight: CGFloat) -> CGSize {
+    private func clampOffset(_ raw: CGSize, cardWidth: CGFloat, cardHeight: CGFloat, activeBottomClearance: CGFloat) -> CGSize {
         let maxX = max(0, (containerSize.width - cardWidth) * 0.5 - 8)
-        let minY = -(max(0, containerSize.height - bottomClearance - cardHeight - max(16, safeInsets.top + 8)))
-        let maxY: CGFloat = max(0, bottomClearance - max(10, safeInsets.bottom + 4))
+        let minY = -(max(0, containerSize.height - activeBottomClearance - cardHeight - max(16, safeInsets.top + 8)))
+        let maxY: CGFloat = max(0, activeBottomClearance - max(10, safeInsets.bottom + 4))
         return CGSize(
             width: min(maxX, max(-maxX, raw.width)),
             height: min(maxY, max(minY, raw.height))

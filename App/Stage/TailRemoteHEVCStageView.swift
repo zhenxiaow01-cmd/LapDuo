@@ -33,13 +33,16 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
           display: none !important;
         }
         video#screen {
-          position: absolute !important;
+          position: fixed !important;
+          top: 0 !important;
+          left: 0 !important;
           inset: 0 !important;
-          width: 100% !important;
-          height: 100% !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          transform: none !important;
           object-fit: contain !important;
           pointer-events: none !important;
-          background: #000000 !important;
+          background: transparent !important;
         }
       `;
       (document.head || document.documentElement).appendChild(style);
@@ -62,9 +65,17 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
         }
         vid.muted = true;
         vid.playsInline = true;
+        const keepPlaying = function() {
+          if (vid.paused && vid.readyState >= 2) {
+            try { vid.play().catch(function(){}); } catch (_) {}
+          }
+        };
         vid.addEventListener('loadedmetadata', function() {
           try { vid.play().catch(function(){}); } catch (_) {}
         });
+        vid.addEventListener('pause', keepPlaying);
+        document.addEventListener('visibilitychange', keepPlaying);
+        setInterval(keepPlaying, 500);
         try { vid.play().catch(function(){}); } catch (_) {}
 
         function onFrame() {
@@ -141,9 +152,10 @@ struct TailRemoteHEVCStageView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: cfg)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isUserInteractionEnabled = false
 
         context.coordinator.loadedURL = streamURL

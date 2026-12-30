@@ -368,7 +368,7 @@ class LDF2TileEncoder:
             self._last_change_ts = now
             self._last_sent_ts = now
             self._last_quality = jpeg_quality
-            self._needs_refinement = True
+            self._needs_refinement = jpeg_quality < 76
             jpeg = _encode_jpeg_bgr(scaled, max(64, jpeg_quality), chroma_444=False)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
@@ -420,11 +420,11 @@ class LDF2TileEncoder:
         self._last_change_ts = now
         self._last_sent_ts = now
         self._last_quality = jpeg_quality
-        self._needs_refinement = True
 
-        # If > 58% of screen changed, emit a clean single keyframe (fast during scroll; refines to 4:4:4 0.38s after pause!)
+        # If > 58% of screen changed, emit a clean single keyframe (fast during scroll; refines ONLY if kf_q < 76!)
         if (dirty_cells / max(1, total_cells)) > 0.58:
             kf_q = max(62, min(78, jpeg_quality))
+            self._needs_refinement = kf_q < 76
             jpeg = _encode_jpeg_bgr(scaled, kf_q, chroma_444=False)
             return self._pack_ldf2(
                 screen_w, screen_h, frame_w, frame_h, cx_u16, cy_u16, seq,
@@ -432,6 +432,9 @@ class LDF2TileEncoder:
                 tiles=[(0, 0, frame_w, frame_h, jpeg)],
             )
 
+        # Small dirty tiles (typing, clicking, UI menus) are ALREADY encoded at q78-88 4:4:4!
+        # Never trigger a 200KB full-screen refinement burst 0.38s after keystrokes!
+        self._needs_refinement = False
         rects = _merge_dirty_grid(dirty_mask, self.tile_size, frame_w, frame_h)
         # Dirty tiles are tiny (3-14 KB): boost quality (q78-88) + 4:4:4 chroma for small text regions so UI stays crystal-sharp!
         tile_q = min(88, max(78, jpeg_quality + 10))

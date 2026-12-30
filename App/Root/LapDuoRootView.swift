@@ -50,7 +50,8 @@ struct LapDuoRootView: View {
 
     var body: some View {
         ZStack {
-            // 1. Live directional safe-area observer (reads Duo's asymmetric outer/inner camera & vertical bar insets)
+            // 1. Live directional safe-area observer — explicitly ignores `.keyboard` so popping up iOS Chinese IME
+            // NEVER mutates `safeInsets` or triggers a layout thrash / black flash on the remote video stage!
             GeometryReader { safeGeo in
                 Color.clear
                     .onAppear { safeInsets = safeGeo.safeAreaInsets }
@@ -58,6 +59,7 @@ struct LapDuoRootView: View {
                         safeInsets = newInsets
                     }
             }
+            .ignoresSafeArea(.keyboard)
             .allowsHitTesting(false)
 
             // 2. Full-bleed edge-to-edge physical canvas (ZERO dead black right-side bars!)
@@ -226,32 +228,100 @@ struct LapDuoRootView: View {
         }
     }
 
-    // MARK: - Active Session Canvas (Split Laptop Posture & Dedicated Outer Cover Screen Posture)
+    // MARK: - Active Session Canvas (SINGLE Persistent Video Stage — ZERO WKWebView teardown/blackout on full-screen or keyboard!)
 
     @ViewBuilder
     private func activeFoldableSessionCanvas(layout: DuoLaptopGeometry, fullSize: CGSize) -> some View {
-        if isFullScreenDesktop {
-            // 100% True Full-Screen Direct-Touch Desktop (Keyboard & Trackpad completely hidden!)
-            // Floating Mini Virtual Keyboard (Option A default + 1-tap Option B switch + 44pt Spotlight bar) floats OVER desktop with ZERO resize!
-            ZStack(alignment: .bottom) {
-                UpperScreenStageView(
-                    session: session,
-                    topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
-                )
-                .frame(width: fullSize.width, height: fullSize.height)
+        let bottomPad = max(8, safeInsets.bottom)
+        let coverDeckHeight: CGFloat = {
+            switch coverDeckMode {
+            case .compactTrackpad:
+                return min(154, max(118, floor(fullSize.height * 0.24))) + bottomPad * 0.5
+            case .fullKeyboard:
+                return min(340, max(250, floor(fullSize.height * 0.52)))
+            }
+        }()
 
-                if showFloatingMiniKeyboard {
-                    FloatingMiniKeyboardOverlay(
+        // Compute the unified persistent stage rectangle across ALL 3 modes so `UpperScreenStageView`
+        // (and its live TailRemote WebRTC `WKWebView`) is NEVER destroyed or reloaded!
+        let stageRect: CGRect = {
+            if isFullScreenDesktop {
+                return CGRect(origin: .zero, size: fullSize)
+            }
+            if layout.lowerDeckRect != nil {
+                return layout.upperStageRect
+            }
+            let topH = max(180, fullSize.height - coverDeckHeight)
+            return CGRect(x: 0, y: 0, width: fullSize.width, height: topH)
+        }()
+
+        ZStack(alignment: .topLeading) {
+            // 1. SINGLE Persistent 100% Unobstructed Direct-Touch Remote Desktop / Terminal Stage
+            UpperScreenStageView(
+                session: session,
+                topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
+            )
+            .id("persistent-upper-stage")
+            .frame(width: stageRect.width, height: stageRect.height)
+            .offset(x: stageRect.minX, y: stageRect.minY)
+            .ignoresSafeArea(.keyboard)
+
+            // 2. Non-Full-Screen Hinge Seam + Lower Deck (Split Mode or Outer Cover Mode)
+            if !isFullScreenDesktop {
+                if let lowerRect = layout.lowerDeckRect {
+                    if let seam = layout.hingeCreaseRect, seam.width > 0, seam.height > 0 {
+                        ZStack {
+                            Color(red: 0.050, green: 0.051, blue: 0.055)
+                            if seam.width >= seam.height {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.24))
+                                    .frame(width: 48, height: 2)
+                            } else {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.24))
+                                    .frame(width: 2, height: 48)
+                            }
+                        }
+                        .frame(width: seam.width, height: seam.height)
+                        .offset(x: seam.minX, y: seam.minY)
+                    }
+
+                    LowerDeckContainerView(
                         session: session,
-                        isPresented: $showFloatingMiniKeyboard,
-                        containerSize: fullSize,
-                        safeInsets: safeInsets,
-                        bottomClearance: max(54, safeInsets.bottom + 48)
+                        settings: settings,
+                        posture: layout.posture,
+                        hingeDegrees: hingeDegrees,
+                        bottomSafeInset: safeInsets.bottom,
+                        coverDeckMode: $coverDeckMode,
+                        isFullScreenDesktop: $isFullScreenDesktop,
+                        showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
+                        onOpenWindowSwitcher: { showWindowSwitcher = true },
+                        onOpenMacroEditor: { showMacroEditor = true }
                     )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .frame(width: lowerRect.width, height: lowerRect.height)
+                    .offset(x: lowerRect.minX, y: lowerRect.minY)
+                    .offset(y: showHubOverlay ? 36 : 0)
+                    .animation(.spring(response: 0.44, dampingFraction: 0.86), value: showHubOverlay)
+                } else {
+                    LowerDeckContainerView(
+                        session: session,
+                        settings: settings,
+                        posture: .coverCompact,
+                        hingeDegrees: hingeDegrees,
+                        bottomSafeInset: safeInsets.bottom,
+                        coverDeckMode: $coverDeckMode,
+                        isFullScreenDesktop: $isFullScreenDesktop,
+                        showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
+                        onOpenWindowSwitcher: { showWindowSwitcher = true },
+                        onOpenMacroEditor: { showMacroEditor = true }
+                    )
+                    .frame(width: fullSize.width, height: coverDeckHeight)
+                    .offset(x: 0, y: stageRect.height)
                 }
+            }
 
-                // Slim unobtrusive bottom pill tucked cleanly above the home indicator
+            // 3. Full-Screen Bottom Minimal Control Pill
+            if isFullScreenDesktop {
                 VStack {
                     Spacer()
                     HStack(spacing: 8) {
@@ -334,105 +404,24 @@ struct LapDuoRootView: View {
                     )
                     .padding(.bottom, max(10, safeInsets.bottom + 4))
                 }
+                .frame(width: fullSize.width, height: fullSize.height)
             }
-            .transition(.opacity)
-        } else if let lowerRect = layout.lowerDeckRect {
-            // Split Foldable Posture (Half-Fold Laptop / Book Dual-Pane / Expanded Unfolded Split)
-            ZStack(alignment: .topLeading) {
-                // 1. Upper (or Left) 100% unobstructed Direct-Touch Remote Desktop / Terminal stage
-                UpperScreenStageView(
+
+            // 4. Floating Mini Virtual Keyboard (Option A default + 1-tap Option B switch + 44pt Spotlight bar)
+            if showFloatingMiniKeyboard && (isFullScreenDesktop || layout.lowerDeckRect == nil) {
+                FloatingMiniKeyboardOverlay(
                     session: session,
-                    topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
+                    isPresented: $showFloatingMiniKeyboard,
+                    containerSize: fullSize,
+                    safeInsets: safeInsets,
+                    bottomClearance: isFullScreenDesktop ? max(54, safeInsets.bottom + 48) : max(14, safeInsets.bottom + 8)
                 )
-                .frame(width: layout.upperStageRect.width, height: layout.upperStageRect.height)
-                .offset(x: layout.upperStageRect.minX, y: layout.upperStageRect.minY)
-
-                // 2. Physical Hinge Seam Pure Neutral Graphite Divider Gutter
-                if let seam = layout.hingeCreaseRect, seam.width > 0, seam.height > 0 {
-                    ZStack {
-                        Color(red: 0.050, green: 0.051, blue: 0.055)
-                        if seam.width >= seam.height {
-                            Capsule()
-                                .fill(Color.white.opacity(0.24))
-                                .frame(width: 48, height: 2)
-                        } else {
-                            Capsule()
-                                .fill(Color.white.opacity(0.24))
-                                .frame(width: 2, height: 48)
-                        }
-                    }
-                    .frame(width: seam.width, height: seam.height)
-                    .offset(x: seam.minX, y: seam.minY)
-                }
-
-                // 3. Lower (or Right) Neutral Graphite Mechanical Deck + OLED TouchBar
-                LowerDeckContainerView(
-                    session: session,
-                    settings: settings,
-                    posture: layout.posture,
-                    hingeDegrees: hingeDegrees,
-                    bottomSafeInset: safeInsets.bottom,
-                    coverDeckMode: $coverDeckMode,
-                    isFullScreenDesktop: $isFullScreenDesktop,
-                    showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
-                    onOpenWindowSwitcher: { showWindowSwitcher = true },
-                    onOpenMacroEditor: { showMacroEditor = true }
-                )
-                .frame(width: lowerRect.width, height: lowerRect.height)
-                .offset(x: lowerRect.minX, y: lowerRect.minY)
-                .offset(y: showHubOverlay ? 36 : 0)
-                .animation(.spring(response: 0.44, dampingFraction: 0.86), value: showHubOverlay)
+                .frame(width: fullSize.width, height: fullSize.height)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-        } else {
-            // Dedicated iPhone Duo Outer Cover Display Mode (`.coverCompact`):
-            // Full edge-to-edge width + large Direct-Touch Desktop + Floating Mini Virtual Keyboard (ZERO screen shrinking!)
-            let bottomPad = max(8, safeInsets.bottom)
-            let deckHeight: CGFloat = {
-                switch coverDeckMode {
-                case .compactTrackpad:
-                    return min(154, max(118, floor(fullSize.height * 0.24))) + bottomPad * 0.5
-                case .fullKeyboard:
-                    return min(340, max(250, floor(fullSize.height * 0.52)))
-                }
-            }()
-            let topH = max(180, fullSize.height - deckHeight)
-
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    UpperScreenStageView(
-                        session: session,
-                        topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
-                    )
-                    .frame(width: fullSize.width, height: topH)
-
-                    LowerDeckContainerView(
-                        session: session,
-                        settings: settings,
-                        posture: .coverCompact,
-                        hingeDegrees: hingeDegrees,
-                        bottomSafeInset: safeInsets.bottom,
-                        coverDeckMode: $coverDeckMode,
-                        isFullScreenDesktop: $isFullScreenDesktop,
-                        showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
-                        onOpenWindowSwitcher: { showWindowSwitcher = true },
-                        onOpenMacroEditor: { showMacroEditor = true }
-                    )
-                    .frame(width: fullSize.width, height: deckHeight)
-                }
-
-                if showFloatingMiniKeyboard {
-                    FloatingMiniKeyboardOverlay(
-                        session: session,
-                        isPresented: $showFloatingMiniKeyboard,
-                        containerSize: fullSize,
-                        safeInsets: safeInsets,
-                        bottomClearance: max(14, safeInsets.bottom + 8)
-                    )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: coverDeckMode)
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showFloatingMiniKeyboard)
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isFullScreenDesktop)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: coverDeckMode)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showFloatingMiniKeyboard)
     }
 }

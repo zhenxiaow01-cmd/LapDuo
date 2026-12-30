@@ -26,18 +26,41 @@ final class RemoteSessionClient: ObservableObject {
     @Published var pointerMode: PointerInteractionMode = .directTouch
     @Published var routeBadge: String = "直连"
 
-    // Dual-Engine Video State
-    @Published var activeHEVCURL: URL?
-    @Published var isHEVCPlaying: Bool = false
+    /// Isolated high-frequency video/cursor state so 60fps frames & 120Hz cursor updates
+    /// ONLY invalidate `UpperScreenStageView` (never keyboards, menus, or `LapDuoRootView`!).
+    let videoStage = RemoteVideoStageModel()
+
+    // Dual-Engine Video State (proxied to `videoStage` for backward-compatible callers)
+    var activeHEVCURL: URL? {
+        get { videoStage.activeHEVCURL }
+        set { videoStage.activeHEVCURL = newValue }
+    }
+    var isHEVCPlaying: Bool {
+        get { videoStage.isHEVCPlaying }
+        set { videoStage.isHEVCPlaying = newValue }
+    }
     @Published var hevcCodecName: String = "HEVC"
 
-    @Published var currentFrameImage: UIImage?
-    @Published var hasReceivedLiveFrame: Bool = false
-    @Published var remoteScreenSize: CGSize = CGSize(width: 1920, height: 1080)
-    @Published var cursorNormalized: CGPoint = CGPoint(x: 0.50, y: 0.50)
-    /// Shows crisp proportional cursor overlay even during Hardware HEVC streaming whenever user slides the trackpad
-    /// (fixes Windows DXGI Desktop Duplication hiding the OS cursor sprite during synthetic mouse input!).
-    @Published var isTrackpadPointerActive: Bool = false
+    var currentFrameImage: UIImage? {
+        get { videoStage.currentFrameImage }
+        set { videoStage.currentFrameImage = newValue }
+    }
+    var hasReceivedLiveFrame: Bool {
+        get { videoStage.hasReceivedLiveFrame }
+        set { videoStage.hasReceivedLiveFrame = newValue }
+    }
+    var remoteScreenSize: CGSize {
+        get { videoStage.remoteScreenSize }
+        set { videoStage.remoteScreenSize = newValue }
+    }
+    var cursorNormalized: CGPoint {
+        get { videoStage.cursorNormalized }
+        set { videoStage.cursorNormalized = newValue }
+    }
+    var isTrackpadPointerActive: Bool {
+        get { videoStage.isTrackpadPointerActive }
+        set { videoStage.isTrackpadPointerActive = newValue }
+    }
     @Published var zoomScale: CGFloat = 1.0
     @Published var qualityPreset: StreamQualityPreset = .auto
 
@@ -69,9 +92,7 @@ final class RemoteSessionClient: ObservableObject {
     private var pingTimer: Timer?
     private var fpsCounter: Int = 0
     private var lastFPSWindow: TimeInterval = CACurrentMediaTime()
-    private var tileCanvasContext: CGContext?
-    private var tileCanvasWidth: Int = 0
-    private var tileCanvasHeight: Int = 0
+    private let tileCompositor = LDF2BackgroundCompositor()
 
     private var pendingDX: Double = 0
     private var pendingDY: Double = 0
@@ -557,9 +578,7 @@ final class RemoteSessionClient: ObservableObject {
         isDragLocked = false
         activeHEVCURL = nil
         isHEVCPlaying = false
-        tileCanvasContext = nil
-        tileCanvasWidth = 0
-        tileCanvasHeight = 0
+        tileCompositor.reset()
 
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
@@ -911,28 +930,34 @@ final class RemoteSessionClient: ObservableObject {
 
     nonisolated private func handleBinaryFrame(_ data: Data) {
         if let tileFrame = LapDuoTileFrame.decode(from: data) {
-            let decodedPatches: [(LapDuoTilePatch, CGImage)] = tileFrame.tiles.compactMap { patch in
-                guard let uiImg = UIImage(data: patch.jpegData), let cg = uiImg.cgImage else { return nil }
-                return (patch, cg)
-            }
-            Task { @MainActor in
-                if tileFrame.sequence > 0 && !tileFrame.tiles.isEmpty {
-                    self.send(.frameAck(seq: tileFrame.sequence))
-                }
-                if tileFrame.cursorVisible && !self.isLocalPointerAuthoritative {
-                    self.cursorNormalized = CGPoint(x: tileFrame.cursorNormalizedX, y: tileFrame.cursorNormalizedY)
-                }
-                if !self.isHEVCPlaying {
-                    if tileFrame.screenWidth > 0 && tileFrame.screenHeight > 0 {
-                        self.remoteScreenSize = CGSize(width: tileFrame.screenWidth, height: tileFrame.screenHeight)
+            let patchTuples = tileFrame.tiles.map { (x: $0.x, y: $0.y, width: $0.width, height: $0.height, jpegData: $0.jpegData) }
+            if patchTuples.isEmpty {
+                Task { @MainActor in
+                    if tileFrame.cursorVisible && !self.isLocalPointerAuthoritative {
+                        self.cursorNormalized = CGPoint(x: tileFrame.cursorNormalizedX, y: tileFrame.cursorNormalizedY)
                     }
-                    if !decodedPatches.isEmpty {
-                        if let composited = self.compositeLDF2Frame(
-                            frameWidth: tileFrame.frameWidth,
-                            frameHeight: tileFrame.frameHeight,
-                            isKeyframe: tileFrame.isKeyframe,
-                            patches: decodedPatches
-                        ) {
+                }
+                return
+            }
+            tileCompositor.composite(
+                frameWidth: tileFrame.frameWidth,
+                frameHeight: tileFrame.frameHeight,
+                isKeyframe: tileFrame.isKeyframe,
+                patches: patchTuples
+            ) { [weak self] composited in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if tileFrame.sequence > 0 {
+                        self.send(.frameAck(seq: tileFrame.sequence))
+                    }
+                    if tileFrame.cursorVisible && !self.isLocalPointerAuthoritative {
+                        self.cursorNormalized = CGPoint(x: tileFrame.cursorNormalizedX, y: tileFrame.cursorNormalizedY)
+                    }
+                    if !self.isHEVCPlaying {
+                        if tileFrame.screenWidth > 0 && tileFrame.screenHeight > 0 {
+                            self.remoteScreenSize = CGSize(width: tileFrame.screenWidth, height: tileFrame.screenHeight)
+                        }
+                        if let composited {
                             self.currentFrameImage = composited
                             self.hasReceivedLiveFrame = true
                         }
@@ -963,47 +988,6 @@ final class RemoteSessionClient: ObservableObject {
                 self.cursorNormalized = CGPoint(x: parsed.cursorNormalizedX, y: parsed.cursorNormalizedY)
             }
         }
-    }
-
-    private func compositeLDF2Frame(
-        frameWidth: Int,
-        frameHeight: Int,
-        isKeyframe: Bool,
-        patches: [(LapDuoTilePatch, CGImage)]
-    ) -> UIImage? {
-        guard frameWidth > 0, frameHeight > 0 else { return nil }
-        if tileCanvasContext == nil || tileCanvasWidth != frameWidth || tileCanvasHeight != frameHeight {
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-            guard let ctx = CGContext(
-                data: nil,
-                width: frameWidth,
-                height: frameHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: frameWidth * 4,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo
-            ) else {
-                return nil
-            }
-            ctx.interpolationQuality = .medium
-            tileCanvasContext = ctx
-            tileCanvasWidth = frameWidth
-            tileCanvasHeight = frameHeight
-        }
-        guard let ctx = tileCanvasContext else { return nil }
-        if isKeyframe {
-            ctx.setFillColor(UIColor.black.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight))
-        }
-        for (patch, cgImg) in patches {
-            // CoreGraphics origin is bottom-left; LDF2 coordinates are top-left
-            let flippedY = frameHeight - patch.y - patch.height
-            let drawRect = CGRect(x: patch.x, y: flippedY, width: patch.width, height: patch.height)
-            ctx.draw(cgImg, in: drawRect)
-        }
-        guard let cgOut = ctx.makeImage() else { return nil }
-        return UIImage(cgImage: cgOut)
     }
 
     private func handleServerJSON(_ text: String) {
