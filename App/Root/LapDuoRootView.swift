@@ -41,7 +41,6 @@ struct LapDuoRootView: View {
     @State private var coverDeckMode: CoverCompactDeckMode = .compactTrackpad
     @State private var isFullScreenDesktop: Bool = false
     @State private var showFloatingMiniKeyboard: Bool = false
-    @State private var miniKeyboardDockedAtTop: Bool = false
 
     // Continuous Single-Stage Camera Fly-In Animation State
     @State private var flyInProgress: CGFloat = 0.0
@@ -233,8 +232,8 @@ struct LapDuoRootView: View {
     private func activeFoldableSessionCanvas(layout: DuoLaptopGeometry, fullSize: CGSize) -> some View {
         if isFullScreenDesktop {
             // 100% True Full-Screen Direct-Touch Desktop (Keyboard & Trackpad completely hidden!)
-            // Floating Mini Virtual Keyboard pops up OVER the desktop with ZERO screen resizing!
-            ZStack(alignment: miniKeyboardDockedAtTop ? .top : .bottom) {
+            // Floating Mini Virtual Keyboard (Option A default + 1-tap Option B switch + 44pt Spotlight bar) floats OVER desktop with ZERO resize!
+            ZStack(alignment: .bottom) {
                 UpperScreenStageView(
                     session: session,
                     topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
@@ -245,11 +244,11 @@ struct LapDuoRootView: View {
                     FloatingMiniKeyboardOverlay(
                         session: session,
                         isPresented: $showFloatingMiniKeyboard,
-                        dockedAtTop: $miniKeyboardDockedAtTop
+                        containerSize: fullSize,
+                        safeInsets: safeInsets,
+                        bottomClearance: max(54, safeInsets.bottom + 48)
                     )
-                    .padding(.top, miniKeyboardDockedAtTop ? max(16, safeInsets.top + 8) : 0)
-                    .padding(.bottom, miniKeyboardDockedAtTop ? 0 : max(52, safeInsets.bottom + 46))
-                    .transition(.move(edge: miniKeyboardDockedAtTop ? .top : .bottom).combined(with: .opacity))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
                 // Slim unobtrusive bottom pill tucked cleanly above the home indicator
@@ -398,7 +397,7 @@ struct LapDuoRootView: View {
             }()
             let topH = max(180, fullSize.height - deckHeight)
 
-            ZStack(alignment: miniKeyboardDockedAtTop ? .top : .bottom) {
+            ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     UpperScreenStageView(
                         session: session,
@@ -425,11 +424,11 @@ struct LapDuoRootView: View {
                     FloatingMiniKeyboardOverlay(
                         session: session,
                         isPresented: $showFloatingMiniKeyboard,
-                        dockedAtTop: $miniKeyboardDockedAtTop
+                        containerSize: fullSize,
+                        safeInsets: safeInsets,
+                        bottomClearance: max(14, safeInsets.bottom + 8)
                     )
-                    .padding(.top, miniKeyboardDockedAtTop ? max(16, safeInsets.top + 8) : 0)
-                    .padding(.bottom, miniKeyboardDockedAtTop ? 0 : max(14, safeInsets.bottom + 8))
-                    .transition(.move(edge: miniKeyboardDockedAtTop ? .top : .bottom).combined(with: .opacity))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.86), value: coverDeckMode)
