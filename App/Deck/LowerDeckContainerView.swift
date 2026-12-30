@@ -18,6 +18,7 @@ struct LowerDeckContainerView: View {
     var bottomSafeInset: CGFloat = 0
     @Binding var coverDeckMode: CoverCompactDeckMode
     @Binding var isFullScreenDesktop: Bool
+    @Binding var showFloatingMiniKeyboard: Bool
 
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
@@ -41,6 +42,7 @@ struct LowerDeckContainerView: View {
                     hingeDegrees: hingeDegrees,
                     coverDeckMode: $coverDeckMode,
                     isFullScreenDesktop: $isFullScreenDesktop,
+                    showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
                     showDictationOverlay: $showDictationOverlay,
                     onOpenWindowSwitcher: onOpenWindowSwitcher,
                     onOpenMacroEditor: onOpenMacroEditor

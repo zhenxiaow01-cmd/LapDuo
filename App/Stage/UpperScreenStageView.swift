@@ -75,14 +75,16 @@ struct UpperScreenStageView: View {
                             .opacity(session.isHEVCPlaying ? 1.0 : 0.01)
                         }
 
-                        // Proportional vector cursor overlay (ONLY when LDF1/LDF2 fallback is active;
-                        // hidden when TailRemote HEVC is playing because DXGI stream already contains the real OS cursor).
+                        // Proportional vector cursor overlay:
+                        // - Always shown in LDF2/LDF1 mode.
+                        // - Also shown during TailRemote HEVC whenever the user slides the trackpad or touches (`isTrackpadPointerActive`)
+                        //   so the mouse NEVER disappears when Windows DXGI hides the hardware pointer!
                         // Counter-scaled against pinch zoom so zooming to 2x-4x never bloats the pointer.
-                        if !session.isHEVCPlaying {
+                        if !session.isHEVCPlaying || session.isTrackpadPointerActive {
                             let rawCursorH = fittedRect.height * (22.0 / max(480.0, session.remoteScreenSize.height))
-                            let cursorH = min(12.5, max(8.5, rawCursorH)) / effectiveZoom
+                            let cursorH = min(13.5, max(9.5, rawCursorH)) / effectiveZoom
                             let cursorW = cursorH * 0.65
-                            let strokeW = max(0.55, 0.9 / effectiveZoom)
+                            let strokeW = max(0.65, 1.0 / effectiveZoom)
 
                             RemoteCursorVectorShape()
                                 .fill(Color.white)
@@ -91,7 +93,7 @@ struct UpperScreenStageView: View {
                                         .stroke(Color.black, lineWidth: strokeW)
                                 )
                                 .frame(width: cursorW, height: cursorH)
-                                .shadow(color: Color.black.opacity(0.45), radius: max(0.8, 1.5 / effectiveZoom), x: 0.5, y: 1.0)
+                                .shadow(color: Color.black.opacity(0.55), radius: max(1.0, 1.8 / effectiveZoom), x: 0.5, y: 1.0)
                                 .offset(
                                     x: session.cursorNormalized.x * fittedRect.width,
                                     y: session.cursorNormalized.y * fittedRect.height

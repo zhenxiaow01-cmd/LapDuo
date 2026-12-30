@@ -132,6 +132,7 @@ def verify_structure() -> None:
         "App/Assets.xcassets/LaptopHeroPorcelain.imageset/laptop-porcelain-hero.jpg",
         "App/Deck/TapticTrackpadView.swift",
         "App/Deck/LaptopCDeckKeyboardView.swift",
+        "App/Deck/FloatingMiniKeyboardOverlay.swift",
         "App/Deck/AIMacroStripView.swift",
         "App/Deck/LowerDeckContainerView.swift",
         "App/Sheets/WindowSwitcherSheet.swift",
@@ -217,13 +218,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "2.1.0"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "2.2.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "2.1.0", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v2.1.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "2.2.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v2.2.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")

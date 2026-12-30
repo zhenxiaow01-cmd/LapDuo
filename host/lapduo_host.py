@@ -589,7 +589,7 @@ class LapDuoHostServer:
                 self.relay_sessions[session_id] = sess
 
                 issued = tok if (tok and self.settings.verify_credentials("", tok)) else self.settings.issue_trusted_token()
-                sw, sh, _, _ = get_screen_and_cursor()
+                sw, sh, cnx, cny = get_screen_and_cursor()
                 await send_json_reply(
                     {
                         "type": "auth_result",
@@ -602,6 +602,8 @@ class LapDuoHostServer:
                         "hevcCodec": self.hevc_codecs or None,
                         "screenWidth": sw,
                         "screenHeight": sh,
+                        "cursorNx": cnx,
+                        "cursorNy": cny,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                         "message": "Connected via Anywhere Relay (LDF2)" if use_ldf2 else "Connected via Anywhere Relay",
                     }
@@ -791,7 +793,7 @@ class LapDuoHostServer:
                 ps.stream_cfg["quality"] = int(msg.get("quality") or 70)
                 ps.stream_cfg["mode"] = str(msg.get("mode") or "desktop")
                 issued = tok if (tok and self.settings.verify_credentials("", tok)) else self.settings.issue_trusted_token()
-                sw, sh, _, _ = get_screen_and_cursor()
+                sw, sh, cnx, cny = get_screen_and_cursor()
                 await send_json(
                     {
                         "type": "auth_result",
@@ -804,6 +806,8 @@ class LapDuoHostServer:
                         "hevcCodec": self.hevc_codecs or None,
                         "screenWidth": sw,
                         "screenHeight": sh,
+                        "cursorNx": cnx,
+                        "cursorNy": cny,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                         "message": "Connected via Domestic UDP P2P",
                     }
@@ -1193,7 +1197,7 @@ class LapDuoHostServer:
                             if (provided_tok and self.settings.verify_credentials("", provided_tok))
                             else self.settings.issue_trusted_token()
                         )
-                        sw, sh, _, _ = get_screen_and_cursor()
+                        sw, sh, cnx, cny = get_screen_and_cursor()
                         await send_json(
                             {
                                 "type": "auth_result",
@@ -1206,6 +1210,8 @@ class LapDuoHostServer:
                                 "hevcCodec": self.hevc_codecs or None,
                                 "screenWidth": sw,
                                 "screenHeight": sh,
+                                "cursorNx": cnx,
+                                "cursorNy": cny,
                                 "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                                 "message": "Connected (LDF2)" if use_ldf2 else "Connected",
                             }

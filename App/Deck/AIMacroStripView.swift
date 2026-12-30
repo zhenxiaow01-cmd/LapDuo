@@ -11,6 +11,7 @@ struct AIMacroStripView: View {
 
     @Binding var coverDeckMode: CoverCompactDeckMode
     @Binding var isFullScreenDesktop: Bool
+    @Binding var showFloatingMiniKeyboard: Bool
     @Binding var showDictationOverlay: Bool
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
@@ -118,16 +119,17 @@ struct AIMacroStripView: View {
                     TapticEngineManager.shared.mechKeyPress(isModifier: true)
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                         if posture == .coverCompact {
-                            coverDeckMode = coverDeckMode.next
+                            // On Outer Cover Display: pop up translucent Floating Mini Keyboard OVER screen (ZERO screen shrinking!)
+                            showFloatingMiniKeyboard.toggle()
                         } else {
                             session.deckLayout = (session.deckLayout == .laptopCDeck) ? .trackpadOnly : .laptopCDeck
                         }
                     }
                 } label: {
                     let icon = (posture == .coverCompact)
-                        ? coverDeckMode.iconName
+                        ? (showFloatingMiniKeyboard ? "keyboard.chevron.compact.down" : "keyboard")
                         : (session.deckLayout == .laptopCDeck ? "keyboard.chevron.compact.down" : "keyboard")
-                    let tint = (posture == .coverCompact && coverDeckMode == .compactTrackpad) || (posture != .coverCompact && session.deckLayout == .trackpadOnly)
+                    let tint = (posture == .coverCompact && showFloatingMiniKeyboard) || (posture != .coverCompact && session.deckLayout == .trackpadOnly)
                         ? LapDuoTheme.emerald
                         : LapDuoTheme.textPrimary
                     Image(systemName: icon)
@@ -174,6 +176,20 @@ struct AIMacroStripView: View {
                         }
                     } label: {
                         Label("隐藏键盘 · 全屏显示桌面", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+
+                    if posture == .coverCompact {
+                        Button {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                showFloatingMiniKeyboard = false
+                                coverDeckMode = coverDeckMode.next
+                            }
+                        } label: {
+                            Label(
+                                coverDeckMode == .compactTrackpad ? "外屏切换内嵌 5 行大键盘" : "外屏切回大屏紧凑触控板",
+                                systemImage: "rectangle.split.1x2"
+                            )
+                        }
                     }
 
                     Menu {

@@ -27,6 +27,8 @@ struct ConnectionHubView: View {
     @State private var microToast: String?
     @State private var showQRScanner = false
     @State private var showAdvancedDirectIP = false
+    @State private var showSlowConnectPill = false
+    @State private var slowConnectPillTask: Task<Void, Never>?
     @State private var deviceIDInput: String = ""
     @State private var permanentPasswordInput: String = ""
     @State private var directHostInput: String = ""
@@ -121,10 +123,10 @@ struct ConnectionHubView: View {
                         .allowsHitTesting(!isTransitioning && !isSheetExpanded)
                 }
 
-                // 4. Transparent WorkBuddy Linear Step Indicator + Emerald Hinge Light Beam while Waking
-                if isConnecting {
+                // 4. Refined Lower-Third Connecting Pill (only appears if connect takes > 0.38s; zero harsh laser line across desktop!)
+                if isConnecting && showSlowConnectPill {
                     wakingStepOverlay(width: geo.size.width, height: geo.size.height)
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
 
                 // 5. Micro Toast Feedback
@@ -159,6 +161,26 @@ struct ConnectionHubView: View {
         }
         .onDisappear {
             gyro.stop()
+            slowConnectPillTask?.cancel()
+            slowConnectPillTask = nil
+        }
+        .onChange(of: isConnecting) { _, connecting in
+            slowConnectPillTask?.cancel()
+            slowConnectPillTask = nil
+            if connecting {
+                showSlowConnectPill = false
+                slowConnectPillTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 380_000_000)
+                    guard !Task.isCancelled, isConnecting else { return }
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        showSlowConnectPill = true
+                    }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showSlowConnectPill = false
+                }
+            }
         }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { payload in
@@ -813,53 +835,38 @@ struct ConnectionHubView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 4. Waking Linear Step Bar Overlay
+    // MARK: - 4. Refined Lower-Third Waking Pill (Non-Intrusive, Never Cuts Across Desktop)
 
     private func wakingStepOverlay(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
-            // Emerald hinge light sweep
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color.clear, LapDuoTheme.emerald, Color.white, LapDuoTheme.emerald, Color.clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 2)
-                .shadow(color: LapDuoTheme.emerald.opacity(0.85), radius: 10)
-                .position(x: width * 0.5, y: height * 0.49)
-                .allowsHitTesting(false)
-
-            VStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    wakeStepTag("寻址", step: 1)
-                    Text("→").foregroundStyle(Color.white.opacity(0.3))
-                    wakeStepTag("P2P 打洞", step: 2)
-                    Text("→").foregroundStyle(Color.white.opacity(0.3))
-                    wakeStepTag("画面同步", step: 3)
-                }
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(
-                    Capsule()
-                        .fill(Color(red: 0.086, green: 0.090, blue: 0.098).opacity(0.88))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                )
-
-                Button("取消连接") {
-                    TapticEngineManager.shared.mechKeyPress(isModifier: false)
-                    session.disconnect()
-                }
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.68))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                wakeStepTag("寻址", step: 1)
+                Text("→").foregroundStyle(Color.white.opacity(0.3))
+                wakeStepTag("P2P 直连", step: 2)
+                Text("→").foregroundStyle(Color.white.opacity(0.3))
+                wakeStepTag("画面同步", step: 3)
             }
-            .position(x: width * 0.5, y: height * 0.43)
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(
+                Capsule()
+                    .fill(Color(red: 0.086, green: 0.090, blue: 0.098).opacity(0.86))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+            )
+
+            Button("取消连接") {
+                TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                session.disconnect()
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.72))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(0.10)))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, max(44, safeInsets.bottom + 36))
     }
 
     private func wakeStepTag(_ label: String, step: Int) -> some View {

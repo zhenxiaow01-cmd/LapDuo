@@ -35,6 +35,9 @@ final class RemoteSessionClient: ObservableObject {
     @Published var hasReceivedLiveFrame: Bool = false
     @Published var remoteScreenSize: CGSize = CGSize(width: 1920, height: 1080)
     @Published var cursorNormalized: CGPoint = CGPoint(x: 0.50, y: 0.50)
+    /// Shows crisp proportional cursor overlay even during Hardware HEVC streaming whenever user slides the trackpad
+    /// (fixes Windows DXGI Desktop Duplication hiding the OS cursor sprite during synthetic mouse input!).
+    @Published var isTrackpadPointerActive: Bool = false
     @Published var zoomScale: CGFloat = 1.0
     @Published var qualityPreset: StreamQualityPreset = .auto
 
@@ -74,6 +77,7 @@ final class RemoteSessionClient: ObservableObject {
     private var pendingDY: Double = 0
     private var pointerFlushScheduled = false
     private var lastLocalPointerInputAt: TimeInterval = 0
+    private var trackpadCursorFadeTask: Task<Void, Never>?
 
     private var isSandboxMode = false
     private var sandboxActiveApp = "Antigravity — D:\\LapDuo"
@@ -612,12 +616,29 @@ final class RemoteSessionClient: ObservableObject {
 
     func sendPointerDelta(dx: Double, dy: Double) {
         lastLocalPointerInputAt = CACurrentMediaTime()
+        activateTrackpadPointerVisibility()
         let nextX = min(1.0, max(0.0, cursorNormalized.x + CGFloat(dx) / max(320.0, remoteScreenSize.width)))
         let nextY = min(1.0, max(0.0, cursorNormalized.y + CGFloat(dy) / max(240.0, remoteScreenSize.height)))
         cursorNormalized = CGPoint(x: nextX, y: nextY)
 
         if isSandboxMode {
             renderSandboxDesktopFrame()
+            return
+        }
+
+        // When Hardware HEVC stream is active, send pixel-exact absolute cursor coordinates (`pointer_abs` + `move`)
+        // so the visible vector pointer and the real Windows cursor stay 100.0% pixel-locked with zero drift!
+        if isHEVCPlaying {
+            guard !pointerFlushScheduled else { return }
+            pointerFlushScheduled = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000)
+                guard let self else { return }
+                self.pointerFlushScheduled = false
+                let cx = Double(self.cursorNormalized.x)
+                let cy = Double(self.cursorNormalized.y)
+                self.send(.pointerAbsolute(nx: cx, ny: cy, clickButton: nil, action: .move))
+            }
             return
         }
 
@@ -640,8 +661,23 @@ final class RemoteSessionClient: ObservableObject {
         }
     }
 
+    private func activateTrackpadPointerVisibility() {
+        if !isTrackpadPointerActive {
+            isTrackpadPointerActive = true
+        }
+        trackpadCursorFadeTask?.cancel()
+        trackpadCursorFadeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if (CACurrentMediaTime() - self.lastLocalPointerInputAt) >= 4.4 {
+                self.isTrackpadPointerActive = false
+            }
+        }
+    }
+
     func sendDirectTouch(nx: Double, ny: Double, button: RemoteMouseButton = .left, action: RemoteButtonAction = .click) {
         lastLocalPointerInputAt = CACurrentMediaTime()
+        activateTrackpadPointerVisibility()
         let clampedX = min(1.0, max(0.0, nx))
         let clampedY = min(1.0, max(0.0, ny))
         cursorNormalized = CGPoint(x: clampedX, y: clampedY)
@@ -677,6 +713,8 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     func sendMouseButton(_ button: RemoteMouseButton, action: RemoteButtonAction) {
+        lastLocalPointerInputAt = CACurrentMediaTime()
+        activateTrackpadPointerVisibility()
         if isSandboxMode {
             let label = (button == .right) ? "右键菜单" : (action == .doubleClick ? "双击左键" : "左键点击")
             sandboxAgentLogs.append(String(format: "[触控板微动] %@ @ (%.0f, %.0f)", label, cursorNormalized.x * remoteScreenSize.width, cursorNormalized.y * remoteScreenSize.height))
@@ -684,7 +722,11 @@ final class RemoteSessionClient: ObservableObject {
             renderSandboxDesktopFrame()
             return
         }
-        send(.mouseButton(button, action: action))
+        if isHEVCPlaying {
+            send(.pointerAbsolute(nx: Double(cursorNormalized.x), ny: Double(cursorNormalized.y), clickButton: button, action: action))
+        } else {
+            send(.mouseButton(button, action: action))
+        }
     }
 
     func toggleDragLock() {
@@ -976,6 +1018,9 @@ final class RemoteSessionClient: ObservableObject {
                 let host = env.hostName ?? "Windows 主机"
                 if let w = env.screenWidth, let h = env.screenHeight, w > 0, h > 0 {
                     remoteScreenSize = CGSize(width: w, height: h)
+                }
+                if let cx = env.cursorNx, let cy = env.cursorNy {
+                    cursorNormalized = CGPoint(x: min(1.0, max(0.0, cx)), y: min(1.0, max(0.0, cy)))
                 }
                 monitors = env.monitors ?? []
                 wakeStepIndex = 3

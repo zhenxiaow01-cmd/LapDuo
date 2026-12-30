@@ -40,6 +40,8 @@ struct LapDuoRootView: View {
     @State private var showMacroEditor = false
     @State private var coverDeckMode: CoverCompactDeckMode = .compactTrackpad
     @State private var isFullScreenDesktop: Bool = false
+    @State private var showFloatingMiniKeyboard: Bool = false
+    @State private var miniKeyboardDockedAtTop: Bool = false
 
     // Continuous Single-Stage Camera Fly-In Animation State
     @State private var flyInProgress: CGFloat = 0.0
@@ -198,6 +200,7 @@ struct LapDuoRootView: View {
 
         case .idle:
             isFullScreenDesktop = false
+            showFloatingMiniKeyboard = false
             if oldState.isActive {
                 // Reverse fly-out: desktop zooms smoothly back into the real Space-Black laptop bezel!
                 flyInProgress = 1.0
@@ -230,71 +233,108 @@ struct LapDuoRootView: View {
     private func activeFoldableSessionCanvas(layout: DuoLaptopGeometry, fullSize: CGSize) -> some View {
         if isFullScreenDesktop {
             // 100% True Full-Screen Direct-Touch Desktop (Keyboard & Trackpad completely hidden!)
-            ZStack(alignment: .bottom) {
+            // Floating Mini Virtual Keyboard pops up OVER the desktop with ZERO screen resizing!
+            ZStack(alignment: miniKeyboardDockedAtTop ? .top : .bottom) {
                 UpperScreenStageView(
                     session: session,
                     topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
                 )
                 .frame(width: fullSize.width, height: fullSize.height)
 
-                // Slim unobtrusive bottom pill tucked cleanly above the home indicator to restore keyboard or sleep
-                HStack(spacing: 10) {
-                    Button {
-                        TapticEngineManager.shared.mechKeyPress(isModifier: true)
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                            isFullScreenDesktop = false
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "keyboard")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("展开键盘")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(Capsule().fill(Color.white.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
+                if showFloatingMiniKeyboard {
+                    FloatingMiniKeyboardOverlay(
+                        session: session,
+                        isPresented: $showFloatingMiniKeyboard,
+                        dockedAtTop: $miniKeyboardDockedAtTop
+                    )
+                    .padding(.top, miniKeyboardDockedAtTop ? max(16, safeInsets.top + 8) : 0)
+                    .padding(.bottom, miniKeyboardDockedAtTop ? 0 : max(52, safeInsets.bottom + 46))
+                    .transition(.move(edge: miniKeyboardDockedAtTop ? .top : .bottom).combined(with: .opacity))
+                }
 
-                    if session.zoomScale > 1.02 {
+                // Slim unobtrusive bottom pill tucked cleanly above the home indicator
+                VStack {
+                    Spacer()
+                    HStack(spacing: 8) {
                         Button {
-                            TapticEngineManager.shared.mechKeyPress(isModifier: false)
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                                session.zoomScale = 1.0
+                            TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                                showFloatingMiniKeyboard.toggle()
                             }
                         } label: {
-                            Text("1.0x")
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(LapDuoTheme.emerald)
-                                .padding(.horizontal, 8)
-                                .frame(height: 26)
-                                .background(Capsule().fill(LapDuoTheme.emerald.opacity(0.18)))
+                            HStack(spacing: 4) {
+                                Image(systemName: showFloatingMiniKeyboard ? "keyboard.chevron.compact.down" : "keyboard")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(showFloatingMiniKeyboard ? "收起键盘" : "小键盘")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(showFloatingMiniKeyboard ? Color.black : LapDuoTheme.emerald)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(
+                                Capsule().fill(showFloatingMiniKeyboard ? LapDuoTheme.emerald : LapDuoTheme.emerald.opacity(0.18))
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                showFloatingMiniKeyboard = false
+                                isFullScreenDesktop = false
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "rectangle.split.1x2")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("分屏")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        if session.zoomScale > 1.02 {
+                            Button {
+                                TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                    session.zoomScale = 1.0
+                                }
+                            } label: {
+                                Text("1.0x")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(LapDuoTheme.emerald)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 26)
+                                    .background(Capsule().fill(LapDuoTheme.emerald.opacity(0.18)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            TapticEngineManager.shared.trackpadPressDown()
+                            session.disconnect()
+                        } label: {
+                            Image(systemName: "power")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.white.opacity(0.86))
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.12)))
                         }
                         .buttonStyle(.plain)
                     }
-
-                    Button {
-                        TapticEngineManager.shared.trackpadPressDown()
-                        session.disconnect()
-                    } label: {
-                        Image(systemName: "power")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.86))
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(Color(red: 0.08, green: 0.085, blue: 0.095).opacity(0.78))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+                    )
+                    .padding(.bottom, max(10, safeInsets.bottom + 4))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(Color(red: 0.08, green: 0.085, blue: 0.095).opacity(0.76))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
-                )
-                .padding(.bottom, max(10, safeInsets.bottom + 4))
             }
             .transition(.opacity)
         } else if let lowerRect = layout.lowerDeckRect {
@@ -335,6 +375,7 @@ struct LapDuoRootView: View {
                     bottomSafeInset: safeInsets.bottom,
                     coverDeckMode: $coverDeckMode,
                     isFullScreenDesktop: $isFullScreenDesktop,
+                    showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
                     onOpenWindowSwitcher: { showWindowSwitcher = true },
                     onOpenMacroEditor: { showMacroEditor = true }
                 )
@@ -345,7 +386,7 @@ struct LapDuoRootView: View {
             }
         } else {
             // Dedicated iPhone Duo Outer Cover Display Mode (`.coverCompact`):
-            // Full edge-to-edge width (ZERO black right margin!) + large Direct-Touch Desktop + adaptive collapsible deck!
+            // Full edge-to-edge width + large Direct-Touch Desktop + Floating Mini Virtual Keyboard (ZERO screen shrinking!)
             let bottomPad = max(8, safeInsets.bottom)
             let deckHeight: CGFloat = {
                 switch coverDeckMode {
@@ -357,27 +398,42 @@ struct LapDuoRootView: View {
             }()
             let topH = max(180, fullSize.height - deckHeight)
 
-            VStack(spacing: 0) {
-                UpperScreenStageView(
-                    session: session,
-                    topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
-                )
-                .frame(width: fullSize.width, height: topH)
+            ZStack(alignment: miniKeyboardDockedAtTop ? .top : .bottom) {
+                VStack(spacing: 0) {
+                    UpperScreenStageView(
+                        session: session,
+                        topCameraInset: max(layout.cameraSafeTopInset, safeInsets.top)
+                    )
+                    .frame(width: fullSize.width, height: topH)
 
-                LowerDeckContainerView(
-                    session: session,
-                    settings: settings,
-                    posture: .coverCompact,
-                    hingeDegrees: hingeDegrees,
-                    bottomSafeInset: safeInsets.bottom,
-                    coverDeckMode: $coverDeckMode,
-                    isFullScreenDesktop: $isFullScreenDesktop,
-                    onOpenWindowSwitcher: { showWindowSwitcher = true },
-                    onOpenMacroEditor: { showMacroEditor = true }
-                )
-                .frame(width: fullSize.width, height: deckHeight)
+                    LowerDeckContainerView(
+                        session: session,
+                        settings: settings,
+                        posture: .coverCompact,
+                        hingeDegrees: hingeDegrees,
+                        bottomSafeInset: safeInsets.bottom,
+                        coverDeckMode: $coverDeckMode,
+                        isFullScreenDesktop: $isFullScreenDesktop,
+                        showFloatingMiniKeyboard: $showFloatingMiniKeyboard,
+                        onOpenWindowSwitcher: { showWindowSwitcher = true },
+                        onOpenMacroEditor: { showMacroEditor = true }
+                    )
+                    .frame(width: fullSize.width, height: deckHeight)
+                }
+
+                if showFloatingMiniKeyboard {
+                    FloatingMiniKeyboardOverlay(
+                        session: session,
+                        isPresented: $showFloatingMiniKeyboard,
+                        dockedAtTop: $miniKeyboardDockedAtTop
+                    )
+                    .padding(.top, miniKeyboardDockedAtTop ? max(16, safeInsets.top + 8) : 0)
+                    .padding(.bottom, miniKeyboardDockedAtTop ? 0 : max(14, safeInsets.bottom + 8))
+                    .transition(.move(edge: miniKeyboardDockedAtTop ? .top : .bottom).combined(with: .opacity))
+                }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.86), value: coverDeckMode)
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showFloatingMiniKeyboard)
         }
     }
 }

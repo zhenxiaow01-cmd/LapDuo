@@ -32,9 +32,10 @@ struct PhotorealLaptopHeroView: View {
     var body: some View {
         GeometryReader { geo in
             // Preserve exact 4:3 geometry of `LaptopHeroPorcelain`.
-            // On compact outer Duo screen, keep laptop comfortably framed inside the width without clipping corners.
-            let widthMultiplier: CGFloat = isCompactCover ? 1.06 : 1.18
-            let heightMultiplier: CGFloat = isCompactCover ? 1.32 : 1.46
+            // On compact outer Duo screen / portrait, keep laptop comfortably framed without clipping corners.
+            let isPortrait = geo.size.height >= geo.size.width
+            let widthMultiplier: CGFloat = isCompactCover ? 1.04 : 1.16
+            let heightMultiplier: CGFloat = isCompactCover ? 1.28 : 1.44
             let rigW = min(geo.size.width * widthMultiplier, geo.size.height * heightMultiplier)
             let rigH = rigW * 0.75
 
@@ -43,17 +44,26 @@ struct PhotorealLaptopHeroView: View {
             let totalYaw = (gyroRoll + dragYaw + hostSwitchTilt) * damp
             let totalPitch = (-gyroPitch + dragPitch) * damp
 
-            // Exact 1:1 fly-in math: zoom the real laptop display glass (`51.72%` of rigW) smoothly onto full screen width,
-            // and lift so the display glass centers cleanly on the upper desktop stage!
+            // Exact 1:1 fly-in math: zoom the real laptop display glass (`51.72%` of rigW) cleanly to 100% screen width
+            // (zero horizontal over-zoom cropping!) and glide its center directly onto the target desktop stage center!
             let scrW = rigW * 0.5172
             let scrH = rigH * 0.5218
             let scrX = rigW * 0.2405
             let scrY = rigH * 0.1430
-            let targetZoomScale = min(2.35, max(1.65, geo.size.width / max(1.0, scrW)))
+            let exactFitScale = geo.size.width / max(1.0, scrW)
+            let targetZoomScale = min(2.15, max(1.45, exactFitScale))
             let currentScale = 1.0 + (targetZoomScale - 1.0) * p
-            // Screen glass center relative to rig center is slightly above center (`~ -0.096 * rigH`);
-            // shift upward during fly-in so the display lands right in the upper desktop viewport.
-            let flyOffsetY = -(isCompactCover ? geo.size.height * 0.06 : geo.size.height * 0.14) * p
+
+            // Compute exact Y displacement so the zoomed display glass lands dead-center on the live desktop viewport
+            let scrCenterRelY = (scrY + scrH * 0.5) - (rigH * 0.5)
+            let scaledScrOffsetY = scrCenterRelY * currentScale
+            let desiredCenterRelY: CGFloat = isCompactCover
+                ? (isPortrait ? -geo.size.height * 0.04 : -geo.size.height * 0.02)
+                : (isPortrait ? -geo.size.height * 0.16 : -geo.size.height * 0.12)
+            let flyOffsetY = (desiredCenterRelY - scaledScrOffsetY) * p
+
+            // Melt away the aluminum chassis & photo keyboard smoothly by p=0.55 so only the pure glass screen flies in!
+            let chassisOpacity = Double(max(0.0, 1.0 - p * 1.85))
 
             ZStack {
                 ZStack(alignment: .topLeading) {
@@ -67,15 +77,15 @@ struct PhotorealLaptopHeroView: View {
                             LinearGradient(
                                 stops: [
                                     .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: p > 0.1 ? 0.02 : 0.12),
-                                    .init(color: .black, location: p > 0.1 ? 0.72 : 0.88),
-                                    .init(color: .clear, location: p > 0.1 ? 0.96 : 1.0)
+                                    .init(color: .black, location: 0.12),
+                                    .init(color: .black, location: 0.88),
+                                    .init(color: .clear, location: 1.0)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-                        .opacity(Double(1.0 - max(0, (p - 0.55) / 0.45) * 0.65))
+                        .opacity(chassisOpacity)
                         .allowsHitTesting(false)
 
                     // 2. Live Interactive Display Glass (mapped 1:1 to exact measured bezel coordinates)
@@ -183,21 +193,22 @@ struct PhotorealLaptopHeroView: View {
     private func liveDisplaySurface(width: CGFloat, height: CGFloat, flyProgress: CGFloat) -> some View {
         let wakingFactor = max(flyProgress, isWaking ? 0.85 : 0.0)
         ZStack {
-            // Layer 1: Cached Real Windows Desktop (softly blurred in standby, sharpens to 0px during fly-in!)
+            Color.black
+
+            // Layer 1: Cached Real Windows Desktop — aspect-fit so portrait fly-in NEVER crops left/right edges!
             Group {
                 if let snap = cachedSnapshot {
                     Image(uiImage: snap)
                         .resizable()
-                        .aspectRatio(contentMode: .fill)
+                        .aspectRatio(contentMode: .fit)
                         .frame(width: width, height: height)
-                        .clipped()
                 } else {
                     synthesizedWorkstationWallpaper(width: width, height: height)
                 }
             }
             .opacity(isRemoteLocked ? 0.16 : 1.0)
-            .blur(radius: max(0.0, 4.8 * (1.0 - wakingFactor)))
-            .scaleEffect(1.0 + 0.05 * (1.0 - wakingFactor))
+            .blur(radius: max(0.0, 4.2 * (1.0 - wakingFactor)))
+            .scaleEffect(1.0 + 0.03 * (1.0 - wakingFactor))
             .animation(.easeInOut(duration: 0.35), value: isRemoteLocked)
 
             // Layer 2: Lock Screen Veil or First-Boot Onboarding inside the real laptop glass
