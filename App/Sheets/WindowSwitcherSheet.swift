@@ -68,39 +68,57 @@ struct WindowSwitcherSheet: View {
                                 .padding(.vertical, 24)
                         } else {
                             ForEach(session.remoteWindows) { win in
-                                Button {
-                                    session.focusRemoteWindow(win)
-                                    dismiss()
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Circle()
-                                            .fill(win.isForeground ? LapDuoTheme.emerald : LapDuoTheme.textMuted)
-                                            .frame(width: 8, height: 8)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(win.title)
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                                .foregroundStyle(LapDuoTheme.textPrimary)
-                                                .lineLimit(1)
-                                            Text(win.processName)
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(LapDuoTheme.textSecondary)
+                                let pinQuery = win.processName.replacingOccurrences(of: ".exe", with: "")
+                                let isPinned = settings.isAppPinned(query: pinQuery)
+                                HStack(spacing: 8) {
+                                    Button {
+                                        session.focusRemoteWindow(win)
+                                        dismiss()
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Circle()
+                                                .fill(win.isForeground ? LapDuoTheme.emerald : LapDuoTheme.textMuted)
+                                                .frame(width: 8, height: 8)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(win.title)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(LapDuoTheme.textPrimary)
+                                                    .lineLimit(1)
+                                                Text(win.processName)
+                                                    .font(.system(size: 11, design: .monospaced))
+                                                    .foregroundStyle(LapDuoTheme.textSecondary)
+                                            }
+                                            Spacer()
+                                            Text(win.isForeground ? "当前前台" : "置顶")
+                                                .font(.system(size: 11.5, weight: .bold))
+                                                .foregroundStyle(win.isForeground ? LapDuoTheme.emerald : LapDuoTheme.amber)
                                         }
-                                        Spacer()
-                                        Text(win.isForeground ? "当前前台" : "置顶")
-                                            .font(.system(size: 11.5, weight: .bold))
-                                            .foregroundStyle(win.isForeground ? LapDuoTheme.emerald : LapDuoTheme.amber)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(12)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(LapDuoTheme.surface)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .strokeBorder(win.isForeground ? LapDuoTheme.emerald.opacity(0.45) : LapDuoTheme.borderSubtle, lineWidth: 1)
-                                            )
-                                    )
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                                        settings.togglePinnedApp(title: pinQuery, query: pinQuery)
+                                    } label: {
+                                        Image(systemName: isPinned ? "star.fill" : "star")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(isPinned ? LapDuoTheme.emerald : LapDuoTheme.textMuted)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(Color.white.opacity(0.06)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(isPinned ? "取消固定到应用直达栏" : "固定到应用直达栏")
                                 }
-                                .buttonStyle(.plain)
+                                .padding(12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(LapDuoTheme.surface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(win.isForeground ? LapDuoTheme.emerald.opacity(0.45) : LapDuoTheme.borderSubtle, lineWidth: 1)
+                                        )
+                                )
                             }
                         }
                     }

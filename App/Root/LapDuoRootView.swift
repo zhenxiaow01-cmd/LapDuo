@@ -30,6 +30,7 @@ enum CoverCompactDeckMode: Int, CaseIterable {
 struct LapDuoRootView: View {
     @ObservedObject var session: RemoteSessionClient
     @ObservedObject var settings: LapDuoSettingsStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var hingeDegrees: Double?
     @State private var isClosedCover: Bool = false
@@ -38,6 +39,7 @@ struct LapDuoRootView: View {
     @State private var showHalfFoldSettingsSheet = false
     @State private var showWindowSwitcher = false
     @State private var showMacroEditor = false
+    @State private var showQuickTransfer = false
     @State private var coverDeckMode: CoverCompactDeckMode = .compactTrackpad
     @State private var isFullScreenDesktop: Bool = false
     @State private var showFloatingMiniKeyboard: Bool = false
@@ -136,6 +138,11 @@ struct LapDuoRootView: View {
         .onChange(of: session.state) { oldState, newState in
             handleSessionStateTransition(from: oldState, to: newState)
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                session.handleAppBecameActive(autoSyncClipboard: settings.autoSyncClipboardOnForeground)
+            }
+        }
         .onChange(of: settings.savedHosts.count) { _, newCount in
             if newCount == 0 {
                 selectedHostIndex = 0
@@ -149,6 +156,10 @@ struct LapDuoRootView: View {
         }
         .sheet(isPresented: $showMacroEditor) {
             AIMacroEditorSheet(settings: settings)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showQuickTransfer) {
+            QuickTransferSheet(session: session, settings: settings)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showHalfFoldSettingsSheet) {
@@ -304,7 +315,8 @@ struct LapDuoRootView: View {
                             }
                         },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
-                        onOpenMacroEditor: { showMacroEditor = true }
+                        onOpenMacroEditor: { showMacroEditor = true },
+                        onOpenQuickTransfer: { showQuickTransfer = true }
                     )
                     .frame(width: lowerRect.width, height: lowerRect.height)
                     .offset(x: lowerRect.minX, y: lowerRect.minY)
@@ -327,18 +339,45 @@ struct LapDuoRootView: View {
                             }
                         },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
-                        onOpenMacroEditor: { showMacroEditor = true }
+                        onOpenMacroEditor: { showMacroEditor = true },
+                        onOpenQuickTransfer: { showQuickTransfer = true }
                     )
                     .frame(width: fullSize.width, height: coverDeckHeight)
                     .offset(x: 0, y: stageRect.height)
                 }
             }
 
+            // 2.5 Non-Intrusive Seamless Network Handoff Pill (keeps last live frame visible with ZERO blackout!)
+            if let banner = session.seamlessReconnectBanner {
+                VStack {
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(LapDuoTheme.emerald)
+                        Text(banner)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.86))
+                            .overlay(Capsule().strokeBorder(LapDuoTheme.emerald.opacity(0.45), lineWidth: 0.8))
+                    )
+                    .padding(.top, max(10, safeInsets.top + 6))
+                    Spacer()
+                }
+                .frame(width: fullSize.width, height: fullSize.height)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
             // 3. Full-Screen Bottom Minimal Control Pill
             if isFullScreenDesktop {
                 VStack {
                     Spacer()
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Button {
                             TapticEngineManager.shared.mechKeyPress(isModifier: true)
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
@@ -348,15 +387,53 @@ struct LapDuoRootView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: showFloatingMiniKeyboard ? "keyboard.chevron.compact.down" : "keyboard")
                                     .font(.system(size: 11, weight: .semibold))
-                                Text(showFloatingMiniKeyboard ? "收起键盘" : "小键盘")
+                                Text(showFloatingMiniKeyboard ? "收起" : "小键盘")
                                     .font(.system(size: 11, weight: .semibold))
                             }
                             .foregroundStyle(showFloatingMiniKeyboard ? Color.black : LapDuoTheme.emerald)
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 9)
                             .frame(height: 26)
                             .background(
                                 Capsule().fill(showFloatingMiniKeyboard ? LapDuoTheme.emerald : LapDuoTheme.emerald.opacity(0.18))
                             )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            session.toggleAudio()
+                        } label: {
+                            Image(systemName: session.isAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(session.isAudioEnabled ? Color.black : Color.white.opacity(0.88))
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(session.isAudioEnabled ? LapDuoTheme.emerald : Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                            session.isLoupePrecisionMode.toggle()
+                            if !session.isLoupePrecisionMode {
+                                session.videoStage.loupeActive = false
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(session.isLoupePrecisionMode ? Color.black : Color.white.opacity(0.88))
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(session.isLoupePrecisionMode ? LapDuoTheme.emerald : Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                            showQuickTransfer = true
+                        } label: {
+                            Image(systemName: "arrow.up.doc")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.88))
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.14)))
                         }
                         .buttonStyle(.plain)
 

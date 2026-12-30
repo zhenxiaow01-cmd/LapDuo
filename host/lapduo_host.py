@@ -30,7 +30,14 @@ if _HOST_DIR not in sys.path:
 
 from PIL import Image, ImageGrab
 
+try:
+    import psutil
+except Exception:
+    psutil = None
+
+from audio_capture import SystemAudioBroadcaster
 from cloudflared_sidecar import CloudflaredTunnelManager
+from file_transfer import FileTransferReceiver, win32_get_clipboard_image_jpeg_b64
 from host_settings import HostSettings, format_device_id
 from mqtt_bridge import HostAnywhereBridge
 from qr_svg import render_qr_svg
@@ -314,6 +321,17 @@ def win32_list_windows() -> list[dict]:
     return results[:35]
 
 
+APP_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
+    "wechat": ("wechat", "weixin", "微信"),
+    "微信": ("wechat", "weixin", "微信"),
+    "chrome": ("chrome", "msedge", "edge", "浏览器"),
+    "浏览器": ("chrome", "msedge", "edge", "浏览器"),
+    "antigravity": ("antigravity", "code", "cursor"),
+    "explorer": ("explorer", "文件资源管理器"),
+    "excel": ("excel", "wps", "et.exe"),
+}
+
+
 def win32_focus_window(hwnd: int | None = None, title_query: str | None = None) -> str | None:
     if not IS_WINDOWS:
         return None
@@ -322,8 +340,15 @@ def win32_focus_window(hwnd: int | None = None, title_query: str | None = None) 
     if hwnd:
         target = next((w for w in windows if w["hwnd"] == hwnd), None)
     if target is None and title_query:
-        q = title_query.lower()
-        target = next((w for w in windows if q in w["title"].lower() or q in w["processName"].lower()), None)
+        q = title_query.strip().lower()
+        terms = APP_QUERY_ALIASES.get(q, (q,))
+        for term in terms:
+            target = next(
+                (w for w in windows if term in w["processName"].lower() or term in w["title"].lower()),
+                None,
+            )
+            if target is not None:
+                break
     if not target:
         return None
     thwnd = target["hwnd"]
@@ -331,6 +356,92 @@ def win32_focus_window(hwnd: int | None = None, title_query: str | None = None) 
         user32.ShowWindow(thwnd, 9)
     user32.SetForegroundWindow(thwnd)
     return target["title"]
+
+
+def win32_get_foreground_app() -> str:
+    if not IS_WINDOWS:
+        return "Desktop"
+    try:
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return "桌面待机"
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        hproc = kernel32.OpenProcess(0x1000, False, pid.value)
+        if hproc:
+            try:
+                pbuf = ctypes.create_unicode_buffer(512)
+                psize = wintypes.DWORD(512)
+                if kernel32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psize)):
+                    proc_name = os.path.basename(pbuf.value)
+            finally:
+                kernel32.CloseHandle(hproc)
+        low = proc_name.lower()
+        friendly_map = {
+            "wechat.exe": "微信",
+            "weixin.exe": "微信",
+            "chrome.exe": "Chrome 浏览器",
+            "msedge.exe": "Edge 浏览器",
+            "antigravity.exe": "Antigravity",
+            "code.exe": "VS Code",
+            "explorer.exe": "Windows 桌面",
+            "excel.exe": "Excel",
+            "winword.exe": "Word",
+            "powershell.exe": "PowerShell",
+            "windowsterminal.exe": "终端",
+        }
+        if low in friendly_map:
+            return friendly_map[low]
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length > 0:
+            tbuf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, tbuf, length + 1)
+            title = tbuf.value.strip()
+            if title:
+                return title[:24]
+        return proc_name.replace(".exe", "") if proc_name else "Windows 桌面"
+    except Exception:
+        return "Windows 桌面"
+
+
+def capture_preview_jpeg_sync(max_width: int = 560, quality: int = 68) -> bytes:
+    """Capture a lightweight JPEG desktop preview for the V3.0 Live Workstation Home Hub."""
+    try:
+        img = ImageGrab.grab(all_screens=False).convert("RGB")
+        w, h = img.size
+        if w > max_width:
+            nh = max(1, int(round(h * (max_width / float(w)))))
+            img = img.resize((max_width, nh), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return b""
+
+
+if psutil is not None:
+    try:
+        psutil.cpu_percent(interval=None)
+    except Exception:
+        pass
+
+
+def get_system_pulse(audio_ready: bool = False) -> dict:
+    cpu = 0
+    mem = 0
+    if psutil is not None:
+        try:
+            cpu = int(round(psutil.cpu_percent(interval=None)))
+            mem = int(round(psutil.virtual_memory().percent))
+        except Exception:
+            pass
+    return {
+        "cpuPercent": max(0, min(100, cpu)),
+        "memPercent": max(0, min(100, mem)),
+        "activeApp": win32_get_foreground_app(),
+        "audioReady": bool(audio_ready),
+    }
 
 
 def win32_set_clipboard(text: str) -> None:
@@ -480,6 +591,8 @@ class LapDuoHostServer:
         self.relay_sessions: dict[str, RelayClientSession] = {}
         self.p2p_sessions: dict[str, P2PClientSession] = {}
         self.bridge: HostAnywhereBridge | None = None
+        self.audio = SystemAudioBroadcaster()
+        self.file_rx = FileTransferReceiver()
 
     @property
     def device_id(self) -> str:
@@ -489,8 +602,9 @@ class LapDuoHostServer:
     def formatted_id(self) -> str:
         return format_device_id(self.settings.device_id)
 
-    def build_directory_record(self) -> dict:
-        return {
+    def build_directory_record(self, include_preview: bool = False) -> dict:
+        pulse = get_system_pulse(audio_ready=self.audio.available)
+        rec = {
             "hostName": self.host_name,
             "lanIp": self.lan_ip,
             "lanPort": self.port,
@@ -501,7 +615,16 @@ class LapDuoHostServer:
             "relayReady": True,
             "passwordRequired": bool(self.settings.access_password),
             "updatedAtEpoch": int(time.time()),
+            "cpuPercent": pulse["cpuPercent"],
+            "memPercent": pulse["memPercent"],
+            "activeApp": pulse["activeApp"],
+            "audioReady": pulse["audioReady"],
         }
+        if include_preview:
+            jpg = capture_preview_jpeg_sync(max_width=480, quality=62)
+            if jpg:
+                rec["previewJpegBase64"] = base64.b64encode(jpg).decode("ascii")
+        return rec
 
     def pairing_uri(self) -> str:
         q_name = quote(self.host_name)
@@ -549,9 +672,22 @@ class LapDuoHostServer:
             if text:
                 win32_set_clipboard(text)
         elif mtype == "get_clipboard":
-            clip = win32_get_clipboard()
-            if clip:
-                await send_json_fn({"type": "clipboard", "text": clip})
+            img_b64 = win32_get_clipboard_image_jpeg_b64()
+            if img_b64:
+                await send_json_fn({"type": "clipboard", "imageBase64": img_b64, "message": "已拉取电脑剪贴板图片"})
+            else:
+                clip = win32_get_clipboard()
+                if clip:
+                    await send_json_fn({"type": "clipboard", "text": clip})
+                else:
+                    await send_json_fn({"type": "toast", "message": "电脑剪贴板为空"})
+        elif mtype == "file_transfer_chunk":
+            loop = asyncio.get_running_loop()
+            res = await loop.run_in_executor(None, self.file_rx.handle_chunk, msg)
+            if res is not None:
+                await send_json_fn({"type": "file_transfer_result", **res})
+                if res.get("message"):
+                    await send_json_fn({"type": "toast", "message": str(res["message"])})
         elif mtype == "ping":
             await send_json_fn({"type": "pong", "clientTs": msg.get("clientTs")})
 
@@ -564,7 +700,15 @@ class LapDuoHostServer:
 
         if mtype == "discover":
             from mqtt_bridge import seal_directory_record
-            sealed = seal_directory_record(self.build_directory_record(), self.device_id)
+            sealed = seal_directory_record(self.build_directory_record(include_preview=False), self.device_id)
+            await send_reply_bytes(sealed)
+            return
+
+        if mtype == "live_preview":
+            from mqtt_bridge import seal_directory_record
+            loop = asyncio.get_running_loop()
+            rec = await loop.run_in_executor(None, self.build_directory_record, True)
+            sealed = seal_directory_record(rec, self.device_id)
             await send_reply_bytes(sealed)
             return
 
@@ -604,6 +748,7 @@ class LapDuoHostServer:
                         "screenHeight": sh,
                         "cursorNx": cnx,
                         "cursorNy": cny,
+                        "audioReady": self.audio.available,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                         "message": "Connected via Anywhere Relay (LDF2)" if use_ldf2 else "Connected via Anywhere Relay",
                     }
@@ -645,6 +790,7 @@ class LapDuoHostServer:
                             dt = 1.0 / max(4, target_fps)
                             await asyncio.sleep(max(0.025, dt - (time.perf_counter() - t0)))
                     finally:
+                        self.audio.unsubscribe(f"relay:{sid}")
                         self.relay_sessions.pop(sid, None)
 
                 sess.task = asyncio.create_task(relay_frame_pump(sess, session_id))
@@ -662,6 +808,19 @@ class LapDuoHostServer:
                 sess.flow.on_ack(seq_val)
         elif mtype == "request_keyframe":
             sess.encoder.request_keyframe()
+        elif mtype == "audio_config":
+            sub_key = f"relay:{session_id}"
+            if bool(msg.get("enabled")):
+                loop = asyncio.get_running_loop()
+                async def _send_relay_audio(blob: bytes, rs: RelayClientSession = sess) -> None:
+                    try:
+                        await rs.send_fn(blob)
+                    except Exception:
+                        self.audio.unsubscribe(sub_key)
+                ok = self.audio.subscribe(sub_key, loop, lambda b: asyncio.create_task(_send_relay_audio(b)))
+                await send_json_reply({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
+            else:
+                self.audio.unsubscribe(sub_key)
         elif mtype == "stream_config":
             sess.stream_cfg["fps"] = min(26 if sess.use_ldf2 else 14, int(msg.get("fps") or 20))
             sess.stream_cfg["quality"] = min(86, int(msg.get("quality") or 68))
@@ -674,6 +833,7 @@ class LapDuoHostServer:
             await self.execute_control_message(msg, send_json_reply)
 
     async def _close_p2p_session(self, session_id: str) -> None:
+        self.audio.unsubscribe(f"p2p:{session_id}")
         ps = self.p2p_sessions.pop(session_id, None)
         if ps is None:
             return
@@ -808,6 +968,7 @@ class LapDuoHostServer:
                         "screenHeight": sh,
                         "cursorNx": cnx,
                         "cursorNy": cny,
+                        "audioReady": self.audio.available,
                         "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                         "message": "Connected via Domestic UDP P2P",
                     }
@@ -870,6 +1031,18 @@ class LapDuoHostServer:
                 ps.flow.on_ack(seq_val)
         elif mtype == "request_keyframe":
             ps.encoder.request_keyframe()
+        elif mtype == "audio_config":
+            sub_key = f"p2p:{session_id}"
+            if bool(msg.get("enabled")):
+                loop = asyncio.get_running_loop()
+                ok = self.audio.subscribe(
+                    sub_key,
+                    loop,
+                    lambda b, ep=ps.endpoint: None if ep.closed else ep.send_binary_frame(b),
+                )
+                await send_json({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
+            else:
+                self.audio.unsubscribe(sub_key)
         elif mtype == "stream_config":
             ps.stream_cfg["fps"] = int(msg.get("fps") or ps.stream_cfg["fps"])
             ps.stream_cfg["quality"] = int(msg.get("quality") or ps.stream_cfg["quality"])
@@ -1025,11 +1198,25 @@ class LapDuoHostServer:
             writer.close()
             return
 
+        if path.startswith("/api/preview"):
+            loop = asyncio.get_running_loop()
+            jpg = await loop.run_in_executor(None, capture_preview_jpeg_sync, 640, 72)
+            resp = (
+                f"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n"
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+            ).encode("ascii") + jpg
+            writer.write(resp)
+            await writer.drain()
+            writer.close()
+            return
+
         if path.startswith("/api/status"):
             w, h, _, _ = get_screen_and_cursor()
+            pulse = get_system_pulse(audio_ready=self.audio.available)
             body = json.dumps(
                 {
                     "ok": True,
+                    "hostVersion": "3.0.0",
                     "hostName": self.host_name,
                     "deviceId": self.device_id,
                     "formattedId": self.formatted_id,
@@ -1045,6 +1232,10 @@ class LapDuoHostServer:
                     "port": self.port,
                     "screenWidth": w,
                     "screenHeight": h,
+                    "cpuPercent": pulse["cpuPercent"],
+                    "memPercent": pulse["memPercent"],
+                    "activeApp": pulse["activeApp"],
+                    "audioReady": pulse["audioReady"],
                 },
                 ensure_ascii=False,
             ).encode("utf-8")
@@ -1075,6 +1266,7 @@ class LapDuoHostServer:
         write_lock = asyncio.Lock()
         authenticated = False
         client_label = "iPhone Duo"
+        ws_audio_sub_id = f"ws:{id(writer)}"
         use_ldf2 = False
         is_tunneled = any(k in headers for k in ("x-forwarded-for", "cf-connecting-ip", "x-forwarded-host"))
         ldf2_encoder = LDF2TileEncoder(tile_size=64)
@@ -1212,6 +1404,7 @@ class LapDuoHostServer:
                                 "screenHeight": sh,
                                 "cursorNx": cnx,
                                 "cursorNy": cny,
+                                "audioReady": self.audio.available,
                                 "monitors": [{"id": 0, "name": "主显示器 Primary", "width": sw, "height": sh, "isPrimary": True}],
                                 "message": "Connected (LDF2)" if use_ldf2 else "Connected",
                             }
@@ -1238,6 +1431,22 @@ class LapDuoHostServer:
                         flow.on_ack(seq_val)
                 elif mtype == "request_keyframe":
                     ldf2_encoder.request_keyframe()
+                elif mtype == "audio_config":
+                    if bool(msg.get("enabled")):
+                        loop = asyncio.get_running_loop()
+                        async def _send_ws_audio(blob: bytes) -> None:
+                            try:
+                                if not stop_event.is_set():
+                                    await send_binary(blob)
+                            except Exception:
+                                self.audio.unsubscribe(ws_audio_sub_id)
+                        def _on_ws_audio(blob: bytes) -> None:
+                            if not stop_event.is_set():
+                                asyncio.create_task(_send_ws_audio(blob))
+                        ok = self.audio.subscribe(ws_audio_sub_id, loop, _on_ws_audio)
+                        await send_json({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
+                    else:
+                        self.audio.unsubscribe(ws_audio_sub_id)
                 elif mtype == "stream_config":
                     stream_cfg["fps"] = int(msg.get("fps") or stream_cfg["fps"])
                     stream_cfg["quality"] = int(msg.get("quality") or stream_cfg["quality"])
@@ -1262,6 +1471,7 @@ class LapDuoHostServer:
             pass
         finally:
             stop_event.set()
+            self.audio.unsubscribe(ws_audio_sub_id)
             streamer_task.cancel()
             if authenticated and client_label in self.connected_clients:
                 self.connected_clients.remove(client_label)
@@ -1328,7 +1538,7 @@ async def async_main(args: argparse.Namespace) -> None:
 
     pw_info = srv.settings.access_password if srv.settings.access_password else "免密码（凭 9 位识别码或已绑定设备直连）"
     print("=" * 64, flush=True)
-    print(f"  折本 LapDuo Windows 被控端 v1.4 已启动 ({srv.host_name})", flush=True)
+    print(f"  折本 LapDuo Windows 被控端 v3.0.0 已启动 ({srv.host_name})", flush=True)
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)

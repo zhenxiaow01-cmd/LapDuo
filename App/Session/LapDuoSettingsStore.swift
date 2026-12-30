@@ -63,6 +63,14 @@ final class LapDuoSettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(coverDeckExpanded, forKey: Keys.coverDeckExpanded) }
     }
 
+    @Published var autoSyncClipboardOnForeground: Bool {
+        didSet { UserDefaults.standard.set(autoSyncClipboardOnForeground, forKey: Keys.autoSyncClipboardOnForeground) }
+    }
+
+    @Published var quickApps: [QuickAppShortcut] {
+        didSet { persistJSON(quickApps, key: Keys.quickApps) }
+    }
+
     private enum Keys {
         static let savedHosts = "com.lapduo.savedHosts.v1"
         static let aiMacros = "com.lapduo.aiMacros.v1"
@@ -74,6 +82,8 @@ final class LapDuoSettingsStore: ObservableObject {
         static let streamQuality = "com.lapduo.streamQuality.v1"
         static let qualityPreset = "com.lapduo.qualityPreset.v1"
         static let coverDeckExpanded = "com.lapduo.coverDeckExpanded.v1"
+        static let autoSyncClipboardOnForeground = "com.lapduo.autoSyncClipboard.v3"
+        static let quickApps = "com.lapduo.quickApps.v3"
     }
 
     init() {
@@ -130,6 +140,36 @@ final class LapDuoSettingsStore: ObservableObject {
             // Default compact cover mode gives ~74% screen to direct-touch remote desktop + compact trackpad below
             self.coverDeckExpanded = false
         }
+
+        if defaults.object(forKey: Keys.autoSyncClipboardOnForeground) != nil {
+            self.autoSyncClipboardOnForeground = defaults.bool(forKey: Keys.autoSyncClipboardOnForeground)
+        } else {
+            self.autoSyncClipboardOnForeground = true
+        }
+
+        if let data = defaults.data(forKey: Keys.quickApps),
+           let decoded = try? JSONDecoder().decode([QuickAppShortcut].self, from: data),
+           !decoded.isEmpty {
+            self.quickApps = decoded
+        } else {
+            self.quickApps = QuickAppShortcut.defaultShortcuts
+        }
+    }
+
+    func togglePinnedApp(title: String, query: String, sfSymbol: String = "macwindow") {
+        let cleanQ = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanQ.isEmpty else { return }
+        if let idx = quickApps.firstIndex(where: { $0.query.lowercased() == cleanQ }) {
+            quickApps.remove(at: idx)
+        } else {
+            let shortTitle = String(title.prefix(8))
+            quickApps.append(QuickAppShortcut(title: shortTitle, sfSymbol: sfSymbol, query: cleanQ, accentHex: "10C59B"))
+        }
+    }
+
+    func isAppPinned(query: String) -> Bool {
+        let cleanQ = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return quickApps.contains { $0.query.lowercased() == cleanQ }
     }
 
     func upsertHost(_ payload: HostPairingPayload) {

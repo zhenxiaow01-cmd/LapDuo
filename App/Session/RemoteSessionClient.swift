@@ -16,6 +16,26 @@ enum SessionConnectionState: Equatable {
     }
 }
 
+/// Live workstation status shown directly on the V3.0 Porcelain Laptop Home Hub.
+struct HostLivePulse: Equatable {
+    var isOnline: Bool
+    var cpuPercent: Int?
+    var memPercent: Int?
+    var activeApp: String?
+    var audioReady: Bool
+    var latencyMs: Int?
+    var updatedAt: Date
+}
+
+private struct HostStatusHTTPPayload: Decodable {
+    let ok: Bool?
+    let hostName: String?
+    let cpuPercent: Int?
+    let memPercent: Int?
+    let activeApp: String?
+    let audioReady: Bool?
+}
+
 /// Coordinates dual-engine video (`TailRemote 120fps Hardware WebRTC` + `LapDuo LDF1 5G Relay Fallback`)
 /// alongside low-latency control, Unicode Chinese direct injection, window switching, and PowerShell terminal.
 @MainActor
@@ -63,6 +83,19 @@ final class RemoteSessionClient: ObservableObject {
     }
     @Published var zoomScale: CGFloat = 1.0
     @Published var qualityPreset: StreamQualityPreset = .auto
+    // V3.0 Audio, Optical Loupe, AirDrop Transfer, Seamless Handoff & Live Home Hub Pulse
+    @Published var isAudioEnabled: Bool = false
+    @Published var isHostAudioReady: Bool = true
+    @Published var isLoupePrecisionMode: Bool = false
+    @Published var activeTransferProgress: Double = 0
+    @Published var activeTransferLabel: String?
+    @Published var lastCompletedTransferNote: String = ""
+    @Published var pulledClipboardImage: UIImage?
+    @Published var isSeamlesslyReconnecting: Bool = false
+    @Published var seamlessReconnectBanner: String?
+    @Published var hostPulses: [String: HostLivePulse] = [:]
+    @Published var isRefreshingLivePulse: Bool = false
+    @Published var snapshotRevision: Int = 0
 
     @Published var terminalLines: [String] = [
         "Windows PowerShell · LapDuo Remote Session Ready",
@@ -100,6 +133,25 @@ final class RemoteSessionClient: ObservableObject {
     private var fpsCounter: Int = 0
     private var lastFPSWindow: TimeInterval = CACurrentMediaTime()
     private let tileCompositor = LDF2BackgroundCompositor()
+    private let audioPlayer = RemoteAudioPlayer()
+    private let networkMonitor = NetworkPathMonitor()
+    private var lastConnectFPS: Int = 35
+    private var lastConnectQuality: Int = 80
+    private var lastFrameArrivedAt: TimeInterval = 0
+    private var lastPongArrivedAt: TimeInterval = 0
+    private var lastSyncedPasteboardChangeCount: Int = UIPasteboard.general.changeCount
+    private var seamlessReconnectTask: Task<Void, Never>?
+    private var seamlessRetryCount: Int = 0
+
+    init() {
+        networkMonitor.onNetworkHandoff = { [weak self] prev, next in
+            Task { @MainActor [weak self] in
+                guard let self, self.state.isActive, !self.isSandboxMode else { return }
+                self.triggerSeamlessReconnect(reason: "\(prev.displayName) → \(next.displayName)")
+            }
+        }
+        networkMonitor.start()
+    }
 
     private var pendingDX: Double = 0
     private var pendingDY: Double = 0
@@ -136,6 +188,11 @@ final class RemoteSessionClient: ObservableObject {
         isSandboxMode = false
         upperMode = initialMode
         qualityPreset = preset
+        lastConnectFPS = fps
+        lastConnectQuality = quality
+        seamlessRetryCount = 0
+        isSeamlesslyReconnecting = false
+        seamlessReconnectBanner = nil
         pendingOnConnectedAction = onConnectedAction
         hasReceivedLiveFrame = false
         // Pre-seed cached desktop frame immediately so the zoom fly-in NEVER flashes black!
@@ -244,6 +301,12 @@ final class RemoteSessionClient: ObservableObject {
                 onDisconnect: { [weak self] reason in
                     Task { @MainActor [weak self] in
                         guard let self, self.state != .idle, !self.isSandboxMode else { return }
+                        if self.state.isActive && !self.isSeamlesslyReconnecting && self.seamlessRetryCount < 2 {
+                            self.triggerSeamlessReconnect(reason: "中继重连")
+                            return
+                        }
+                        self.isSeamlesslyReconnecting = false
+                        self.seamlessReconnectBanner = nil
                         self.state = .failed(reason)
                         ScreenAwakeGuard.shared.release(token: "remote-session")
                     }
@@ -395,6 +458,12 @@ final class RemoteSessionClient: ObservableObject {
             onDisconnect: { [weak self] reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.state != .idle, !self.isSandboxMode, self.p2pTransport != nil else { return }
+                    if self.state.isActive && !self.isSeamlesslyReconnecting && self.seamlessRetryCount < 2 {
+                        self.triggerSeamlessReconnect(reason: "P2P 切网恢复")
+                        return
+                    }
+                    self.isSeamlesslyReconnecting = false
+                    self.seamlessReconnectBanner = nil
                     self.state = .failed(reason)
                     ScreenAwakeGuard.shared.release(token: "remote-session")
                 }
@@ -574,7 +643,12 @@ final class RemoteSessionClient: ObservableObject {
         if hasReceivedLiveFrame, let frame = currentFrameImage, !isSandboxMode, let p = activePayload {
             let key = p.hasNineDigitID ? p.deviceCode : p.host
             LastFrameSnapshotCache.shared.save(frame, forKey: key)
+            snapshotRevision += 1
         }
+        seamlessReconnectTask?.cancel()
+        seamlessReconnectTask = nil
+        isSeamlesslyReconnecting = false
+        seamlessReconnectBanner = nil
         connectTask?.cancel()
         connectTask = nil
         pendingOnConnectedAction = nil
@@ -583,6 +657,13 @@ final class RemoteSessionClient: ObservableObject {
         pingTimer?.invalidate()
         pingTimer = nil
         isDragLocked = false
+        isLoupePrecisionMode = false
+        videoStage.loupeActive = false
+        if isAudioEnabled {
+            send(.setAudioStream(enabled: false))
+        }
+        isAudioEnabled = false
+        audioPlayer.stop()
         activeHEVCURL = nil
         isHEVCPlaying = false
         tileCompositor.reset()
@@ -606,6 +687,322 @@ final class RemoteSessionClient: ObservableObject {
         ScreenAwakeGuard.shared.release(token: "remote-session")
         if !silent {
             state = .idle
+        }
+    }
+
+    // MARK: - V3.0 Audio, Quick Apps, AirDrop File Transfer, Seamless Handoff & Live Home Hub Pulse
+
+    func toggleAudio() {
+        TapticEngineManager.shared.mechKeyPress(isModifier: true)
+        if isSandboxMode {
+            isAudioEnabled.toggle()
+            showToast(isAudioEnabled ? "沙盒音频模拟已开启" : "已静音")
+            return
+        }
+        let next = !isAudioEnabled
+        isAudioEnabled = next
+        if next {
+            audioPlayer.start()
+            send(.setAudioStream(enabled: true))
+        } else {
+            send(.setAudioStream(enabled: false))
+            audioPlayer.stop()
+            showToast("电脑声音已静音")
+        }
+    }
+
+    func focusQuickApp(_ app: QuickAppShortcut) {
+        TapticEngineManager.shared.mechKeyPress(isModifier: true)
+        if isSandboxMode {
+            sandboxActiveApp = "\(app.title) — 已置顶激活"
+            renderSandboxDesktopFrame()
+            showToast("已切到 \(app.title)")
+            return
+        }
+        send(.focusWindow(hwnd: nil, titleQuery: app.query))
+        showToast("正在切到 \(app.title)...")
+    }
+
+    func pullClipboardFromHost() {
+        if isSandboxMode {
+            showToast("沙盒剪贴板已同步")
+            return
+        }
+        send(.getClipboard())
+    }
+
+    func autoSyncClipboardIfNeeded() {
+        guard state.isActive, !isSandboxMode else { return }
+        let currentCount = UIPasteboard.general.changeCount
+        guard currentCount != lastSyncedPasteboardChangeCount else { return }
+        lastSyncedPasteboardChangeCount = currentCount
+        if let str = UIPasteboard.general.string, !str.isEmpty, str.count <= 20_000 {
+            send(.syncClipboard(text: str))
+            showToast("已自动同步手机剪贴板到电脑")
+        }
+    }
+
+    func sendFileData(fileName: String, mimeType: String, data: Data, autoClipboard: Bool = true) {
+        Task { @MainActor [weak self] in
+            await self?.sendFileDataAsync(fileName: fileName, mimeType: mimeType, data: data, autoClipboard: autoClipboard)
+        }
+    }
+
+    func sendFileDataAsync(fileName: String, mimeType: String, data: Data, autoClipboard: Bool = true) async {
+        guard !data.isEmpty else { return }
+        if isSandboxMode {
+            activeTransferLabel = "模拟发送 \(fileName)"
+            activeTransferProgress = 1.0
+            lastCompletedTransferNote = "\(fileName) (沙盒)"
+            showToast("沙盒已模拟接收 \(fileName)")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            activeTransferLabel = nil
+            activeTransferProgress = 0
+            return
+        }
+        let chunkSize = 48 * 1024
+        let totalChunks = max(1, (data.count + chunkSize - 1) / chunkSize)
+        let tid = String(format: "tx_%08x", UInt32.random(in: 1...UInt32.max))
+        activeTransferLabel = "正在传送 \(fileName)"
+        activeTransferProgress = 0.02
+
+        for idx in 0..<totalChunks {
+            let start = idx * chunkSize
+            let end = min(data.count, start + chunkSize)
+            let slice = data.subdata(in: start..<end)
+            let b64 = slice.base64EncodedString()
+            send(.fileTransferChunk(
+                transferId: tid,
+                fileName: fileName,
+                mimeType: mimeType,
+                totalSize: data.count,
+                chunkIndex: idx,
+                totalChunks: totalChunks,
+                dataBase64: b64,
+                autoClipboard: autoClipboard
+            ))
+            activeTransferProgress = Double(idx + 1) / Double(totalChunks)
+            if totalChunks > 1 {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        if activeTransferLabel == "正在传送 \(fileName)" {
+            activeTransferLabel = nil
+            activeTransferProgress = 0
+        }
+    }
+
+    /// Called when the iPhone returns to foreground from WeChat / other apps:
+    /// automatically syncs new clipboard text AND silently revives stale sockets without flashing black!
+    func handleAppBecameActive(autoSyncClipboard: Bool) {
+        if autoSyncClipboard {
+            autoSyncClipboardIfNeeded()
+        }
+        guard state.isActive, !isSandboxMode, !isSeamlesslyReconnecting else { return }
+        let now = CACurrentMediaTime()
+        let noRecentFrame = !isHEVCPlaying && lastFrameArrivedAt > 0 && (now - lastFrameArrivedAt) > 3.2
+        let noRecentPong = lastPongArrivedAt > 0 && (now - lastPongArrivedAt) > 6.0
+        if noRecentFrame || noRecentPong {
+            triggerSeamlessReconnect(reason: "后台切回极速续连")
+        } else {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            send(.ping(clientTs: nowMs))
+            if !isHEVCPlaying {
+                send(.requestKeyframe())
+            }
+        }
+    }
+
+    /// Keeps the current live desktop frame frozen on screen (ZERO black screen, ZERO bounce back to Home!)
+    /// while tearing down the dead transport and re-negotiating the optimal route (`LAN -> UDP P2P -> Tunnel -> Relay`).
+    func triggerSeamlessReconnect(reason: String) {
+        guard !isSandboxMode, !isSeamlesslyReconnecting, let payload = activePayload else { return }
+        let resumeAudio = isAudioEnabled
+        let preservedFrame = currentFrameImage
+        seamlessRetryCount += 1
+        isSeamlesslyReconnecting = true
+        seamlessReconnectBanner = "\(reason) · 正在无感重连..."
+
+        // Tear down old transports ONLY — keep `state = .connected` & `currentFrameImage` intact!
+        connectTask?.cancel()
+        connectTask = nil
+        pingTimer?.invalidate()
+        pingTimer = nil
+        activeHEVCURL = nil
+        isHEVCPlaying = false
+        tileCompositor.reset()
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        urlSession?.invalidateAndCancel()
+        urlSession = nil
+        if let p2p = p2pTransport {
+            p2pTransport = nil
+            p2p.close()
+        }
+        if let relay = relayTransport {
+            relayTransport = nil
+            Task { await relay.close() }
+        }
+        if let preservedFrame {
+            currentFrameImage = preservedFrame
+        }
+
+        seamlessReconnectTask?.cancel()
+        seamlessReconnectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.performSeamlessTransportRebuild(
+                payload: payload,
+                fps: self.lastConnectFPS,
+                quality: self.lastConnectQuality
+            )
+            guard !Task.isCancelled else { return }
+            self.isSeamlesslyReconnecting = false
+            self.seamlessReconnectBanner = nil
+            if ok {
+                self.seamlessRetryCount = 0
+                if resumeAudio {
+                    self.isAudioEnabled = true
+                    self.audioPlayer.start()
+                    self.send(.setAudioStream(enabled: true))
+                }
+                self.showToast("已无缝切至 \(self.routeBadge)")
+            } else if self.state.isActive {
+                self.state = .failed("网络切换后连接中断，请点击屏幕重新进入")
+                ScreenAwakeGuard.shared.release(token: "remote-session")
+            }
+        }
+    }
+
+    private func performSeamlessTransportRebuild(payload: HostPairingPayload, fps: Int, quality: Int) async -> Bool {
+        let deviceName = UIDevice.current.name
+        var merged = payload
+        if payload.hasNineDigitID {
+            if let dir = await AnywhereRelayTransport.resolveDirectory(deviceID: payload.deviceCode, timeoutSeconds: 2.8) {
+                merged.hostName = dir.hostName
+                merged.host = dir.lanIp
+                merged.port = dir.lanPort
+                if let ts = dir.tailscaleIp, !ts.isEmpty { merged.tailscaleHost = ts }
+                if let wss = dir.publicWssUrl, !wss.isEmpty { merged.publicWssUrl = wss }
+                if let hd = dir.hevcDirectUrl, !hd.isEmpty { merged.hevcDirectUrl = hd }
+                if let hts = dir.hevcTailscaleUrl, !hts.isEmpty { merged.hevcTailscaleUrl = hts }
+                activePayload = merged
+            }
+            if !merged.host.isEmpty, let lanURL = URL(string: "ws://\(merged.host):\(merged.port)/ws") {
+                if await tryDirectWebSocket(url: lanURL, routeName: "局域网", payload: merged, deviceName: deviceName, fps: max(fps, 35), quality: max(quality, 80), timeoutSeconds: 0.85) {
+                    return true
+                }
+            }
+            if let ts = merged.tailscaleHost, let tsURL = URL(string: "ws://\(ts):\(merged.port)/ws") {
+                if await tryDirectWebSocket(url: tsURL, routeName: "Tailscale", payload: merged, deviceName: deviceName, fps: max(fps, 35), quality: max(quality, 80), timeoutSeconds: 1.0) {
+                    return true
+                }
+            }
+            if await tryUDPP2PConnect(payload: merged, deviceName: deviceName, fps: max(fps, 34), quality: max(quality, 78)) {
+                return true
+            }
+            if let wss = merged.publicWssUrl, let pubURL = URL(string: wss) {
+                if await tryDirectWebSocket(url: pubURL, routeName: "云隧道", payload: merged, deviceName: deviceName, fps: min(max(fps, 24), 28), quality: min(max(quality, 72), 78), timeoutSeconds: 2.8) {
+                    return true
+                }
+            }
+            let relay = AnywhereRelayTransport(deviceID: merged.deviceCode)
+            let opened = await relay.connect(
+                onBinaryFrame: { [weak self] data in self?.handleBinaryFrame(data) },
+                onJSONText: { [weak self] text in Task { @MainActor [weak self] in self?.handleServerJSON(text) } },
+                onDisconnect: { [weak self] reason in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.state != .idle, !self.isSandboxMode else { return }
+                        self.state = .failed(reason)
+                        ScreenAwakeGuard.shared.release(token: "remote-session")
+                    }
+                }
+            )
+            if opened {
+                self.relayTransport = relay
+                self.routeBadge = "5G中继"
+                send(.auth(pin: merged.pin, deviceToken: merged.trustedDeviceToken, issueTrustToken: true, deviceName: deviceName, fps: 22, quality: 68, mode: upperMode))
+                startPingLoop()
+                return true
+            }
+            return false
+        }
+        guard let wsURL = merged.webSocketURL(preferTailscale: false) else { return false }
+        return await tryDirectWebSocket(url: wsURL, routeName: "直连", payload: merged, deviceName: deviceName, fps: fps, quality: quality, timeoutSeconds: 3.5)
+    }
+
+    /// V3.0 Live Workstation Home Hub Pulse:
+    /// Fetches live CPU/MEM, active foreground app name, and fresh desktop preview over LAN (0.6s) or 5G MQTT!
+    func refreshLivePulse(for host: HostPairingPayload) {
+        guard !state.isActive else { return }
+        let hostKey = host.id
+        let cacheKey = host.hasNineDigitID ? host.deviceCode : host.host
+        isRefreshingLivePulse = true
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isRefreshingLivePulse = false }
+
+            // 1. Fast LAN Probe (`/api/status` + `/api/preview`)
+            if !host.host.isEmpty,
+               let statusURL = URL(string: "http://\(host.host):\(host.port)/api/status"),
+               let previewURL = URL(string: "http://\(host.host):\(host.port)/api/preview") {
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.timeoutIntervalForRequest = 0.75
+                cfg.timeoutIntervalForResource = 1.2
+                let http = URLSession(configuration: cfg)
+                let t0 = CACurrentMediaTime()
+                if let (sData, sResp) = try? await http.data(from: statusURL),
+                   (sResp as? HTTPURLResponse)?.statusCode == 200,
+                   let parsed = try? JSONDecoder().decode(HostStatusHTTPPayload.self, from: sData),
+                   parsed.ok == true {
+                    let rtt = max(1, Int((CACurrentMediaTime() - t0) * 1000.0))
+                    if let (pData, pResp) = try? await http.data(from: previewURL),
+                       (pResp as? HTTPURLResponse)?.statusCode == 200,
+                       let img = UIImage(data: pData) {
+                        LastFrameSnapshotCache.shared.save(img, forKey: cacheKey)
+                        self.snapshotRevision += 1
+                    }
+                    self.hostPulses[hostKey] = HostLivePulse(
+                        isOnline: true,
+                        cpuPercent: parsed.cpuPercent,
+                        memPercent: parsed.memPercent,
+                        activeApp: parsed.activeApp,
+                        audioReady: parsed.audioReady ?? true,
+                        latencyMs: rtt,
+                        updatedAt: Date()
+                    )
+                    if !self.hasMeasuredLatency {
+                        self.latencyMs = rtt
+                        self.hasMeasuredLatency = true
+                    }
+                    return
+                }
+            }
+
+            // 2. Cross-Network 5G/Wi-Fi Encrypted Live Preview over MQTT Directory
+            if host.hasNineDigitID {
+                let t0 = CACurrentMediaTime()
+                if let rec = await AnywhereRelayTransport.fetchLivePreview(deviceID: host.deviceCode, timeoutSeconds: 3.4) {
+                    let rtt = max(15, Int((CACurrentMediaTime() - t0) * 1000.0 / 3.0))
+                    if let b64 = rec.previewJpegBase64,
+                       let imgData = Data(base64Encoded: b64),
+                       let img = UIImage(data: imgData) {
+                        LastFrameSnapshotCache.shared.save(img, forKey: cacheKey)
+                        self.snapshotRevision += 1
+                    }
+                    self.hostPulses[hostKey] = HostLivePulse(
+                        isOnline: true,
+                        cpuPercent: rec.cpuPercent,
+                        memPercent: rec.memPercent,
+                        activeApp: rec.activeApp,
+                        audioReady: rec.audioReady ?? true,
+                        latencyMs: rtt,
+                        updatedAt: Date()
+                    )
+                    return
+                }
+            }
         }
     }
 
@@ -913,6 +1310,10 @@ final class RemoteSessionClient: ObservableObject {
             case .failure(let error):
                 Task { @MainActor in
                     if self.state != .idle && !self.isSandboxMode && self.webSocketTask != nil {
+                        if self.state.isActive && !self.isSeamlesslyReconnecting && self.seamlessRetryCount < 2 {
+                            self.triggerSeamlessReconnect(reason: "连接抖动自动恢复")
+                            return
+                        }
                         self.state = .failed("连接中断: \(error.localizedDescription)")
                         ScreenAwakeGuard.shared.release(token: "remote-session")
                     }
@@ -936,6 +1337,12 @@ final class RemoteSessionClient: ObservableObject {
     }
 
     nonisolated private func handleBinaryFrame(_ data: Data) {
+        // V3.0 Real-Time System Audio (`LDA1`): decode & play 100% off the Main Thread!
+        if let audioFrame = LapDuoAudioFrame.decode(from: data) {
+            audioPlayer.enqueue(audioFrame)
+            return
+        }
+
         if let tileFrame = LapDuoTileFrame.decode(from: data) {
             let patchTuples = tileFrame.tiles.map { (x: $0.x, y: $0.y, width: $0.width, height: $0.height, jpegData: $0.jpegData) }
             if patchTuples.isEmpty {
@@ -1013,6 +1420,11 @@ final class RemoteSessionClient: ObservableObject {
                 if let cx = env.cursorNx, let cy = env.cursorNy {
                     cursorNormalized = CGPoint(x: min(1.0, max(0.0, cx)), y: min(1.0, max(0.0, cy)))
                 }
+                if let audioReady = env.audioReady {
+                    isHostAudioReady = audioReady
+                }
+                lastPongArrivedAt = CACurrentMediaTime()
+                lastFrameArrivedAt = CACurrentMediaTime()
                 monitors = env.monitors ?? []
                 wakeStepIndex = 3
                 state = .connected(hostName: host, isSandbox: false)
@@ -1078,12 +1490,28 @@ final class RemoteSessionClient: ObservableObject {
             remoteWindows = env.windows ?? []
 
         case "clipboard":
-            if let clip = env.text, !clip.isEmpty {
+            if let imgB64 = env.imageBase64,
+               let imgData = Data(base64Encoded: imgB64),
+               let img = UIImage(data: imgData) {
+                UIPasteboard.general.image = img
+                lastSyncedPasteboardChangeCount = UIPasteboard.general.changeCount
+                pulledClipboardImage = img
+                showToast("电脑剪贴板截图已同步到 iPhone")
+            } else if let clip = env.text, !clip.isEmpty {
                 UIPasteboard.general.string = clip
-                showToast("已收到电脑剪贴板")
+                lastSyncedPasteboardChangeCount = UIPasteboard.general.changeCount
+                showToast("已收到电脑剪贴板文字")
+            }
+
+        case "file_transfer_result":
+            activeTransferLabel = nil
+            activeTransferProgress = 0
+            if let name = env.fileName {
+                lastCompletedTransferNote = env.ok == true ? "\(name) · 已送达" : "\(name) · 失败"
             }
 
         case "pong":
+            lastPongArrivedAt = CACurrentMediaTime()
             if let sent = env.clientTs {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 let newLatency = max(1, Int(nowMs - sent))
@@ -1107,6 +1535,7 @@ final class RemoteSessionClient: ObservableObject {
     private func recordFrameArrival() {
         fpsCounter += 1
         let now = CACurrentMediaTime()
+        lastFrameArrivedAt = now
         if now - lastFPSWindow >= 1.0 {
             measuredFPS = fpsCounter
             fpsCounter = 0

@@ -16,6 +16,7 @@ struct AIMacroStripView: View {
     var onRequestChineseSpotlight: () -> Void
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
+    var onOpenQuickTransfer: () -> Void
 
     @State private var firedMacroId: String?
 
@@ -66,14 +67,68 @@ struct AIMacroStripView: View {
                         .buttonStyle(.plain)
                     }
 
+                    ForEach(settings.quickApps) { app in
+                        quickAppPill(app)
+                    }
+
                     ForEach(settings.aiMacros) { macro in
                         touchBarMacroPill(macro)
                     }
                 }
             }
 
-            // 3. Right Compact Utility Icons (`⤢` Full-Screen Hide Keyboard + `⌨️` Layout + `⏻ 休眠` + `⋯` Menu)
+            // 3. Right Compact Utility Icons (`🔊` Audio + `🔍` Loupe + `↑` Transfer + `⤢` Full-Screen + `⌨️` + `⏻` + `⋯`)
             HStack(spacing: 4) {
+                Button {
+                    session.toggleAudio()
+                } label: {
+                    Image(systemName: session.isAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(session.isAudioEnabled ? Color.black : LapDuoTheme.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(session.isAudioEnabled ? LapDuoTheme.emerald : LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("电脑声音开关")
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                    session.isLoupePrecisionMode.toggle()
+                    if !session.isLoupePrecisionMode {
+                        session.videoStage.loupeActive = false
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(session.isLoupePrecisionMode ? Color.black : LapDuoTheme.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(session.isLoupePrecisionMode ? LapDuoTheme.emerald : LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("光学放大镜精准点按")
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                    onOpenQuickTransfer()
+                } label: {
+                    Image(systemName: "arrow.up.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(session.activeTransferLabel != nil ? LapDuoTheme.emerald : LapDuoTheme.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("隔空传图与文件")
+
                 Button {
                     TapticEngineManager.shared.mechKeyPress(isModifier: true)
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
@@ -221,9 +276,42 @@ struct AIMacroStripView: View {
                     }
 
                     Button {
+                        onOpenQuickTransfer()
+                    } label: {
+                        Label("隔空传图 / 文件与剪贴板...", systemImage: "arrow.up.doc.on.clipboard")
+                    }
+
+                    Button {
+                        session.toggleAudio()
+                    } label: {
+                        Label(
+                            session.isAudioEnabled ? "关闭电脑声音回传" : "开启电脑声音回传",
+                            systemImage: session.isAudioEnabled ? "speaker.slash" : "speaker.wave.2.fill"
+                        )
+                    }
+
+                    Button {
+                        session.isLoupePrecisionMode.toggle()
+                        if !session.isLoupePrecisionMode {
+                            session.videoStage.loupeActive = false
+                        }
+                    } label: {
+                        Label(
+                            session.isLoupePrecisionMode ? "关闭光学放大镜精准点按" : "开启光学放大镜精准点按",
+                            systemImage: "magnifyingglass"
+                        )
+                    }
+
+                    Button {
                         session.pushLocalClipboardToHost()
                     } label: {
                         Label("推送手机剪贴板到电脑", systemImage: "doc.on.clipboard")
+                    }
+
+                    Button {
+                        session.pullClipboardFromHost()
+                    } label: {
+                        Label("拉取电脑剪贴板/截图到手机", systemImage: "arrow.down.doc.on.clipboard")
                     }
 
                     Button {
@@ -258,6 +346,35 @@ struct AIMacroStripView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    private func quickAppPill(_ app: QuickAppShortcut) -> some View {
+        let accent = LapDuoTheme.color(fromHex: app.accentHex)
+        return Button {
+            session.focusQuickApp(app)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: app.sfSymbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text(app.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(LapDuoTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accent.opacity(0.13))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(accent.opacity(0.32), lineWidth: 0.6)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func touchBarMacroPill(_ macro: AIMacroButton) -> some View {

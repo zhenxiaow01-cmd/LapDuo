@@ -263,4 +263,124 @@ final class LapDuoCoreTests: XCTestCase {
         let second = ratchet.consume(dx: 0, dy: 17)
         XCTAssertEqual(second.ticksY, 2)
     }
+
+    func testLDA1AudioFrameAndIMAADPCMRoundTrip() {
+        // Generate a 440Hz sine wave at 24kHz (480 samples = 20ms frame)
+        let sampleRate = 24_000
+        let count = 480
+        let pcm: [Int16] = (0..<count).map { i in
+            let theta = 2.0 * Double.pi * 440.0 * Double(i) / Double(sampleRate)
+            return Int16(clamping: Int(sin(theta) * 18_000.0))
+        }
+        let encoded = IMAADPCMCodec.encode(samples: pcm, initialPredictor: 0, initialStepIndex: 0)
+        XCTAssertEqual(encoded.data.count, count / 2)
+
+        let frame = LapDuoAudioFrame(
+            sampleRate: sampleRate,
+            channels: 1,
+            codec: LapDuoAudioFrame.codecIMAADPCM,
+            sequence: 77,
+            predictor: 0,
+            stepIndex: 0,
+            payload: encoded.data
+        )
+        let wire = frame.encode()
+        XCTAssertEqual(wire.count, LapDuoAudioFrame.headerSize + count / 2)
+
+        let decodedFrame = LapDuoAudioFrame.decode(from: wire)
+        XCTAssertEqual(decodedFrame, frame)
+        let floats = decodedFrame?.decodeFloatSamples() ?? []
+        XCTAssertEqual(floats.count, count)
+
+        // Verify waveform fidelity (RMSE < 0.05 on 18k amplitude sine)
+        var sqErr: Double = 0
+        for i in 0..<count {
+            let ref = Double(pcm[i]) / 32768.0
+            let diff = Double(floats[i]) - ref
+            sqErr += diff * diff
+        }
+        let rmse = sqrt(sqErr / Double(count))
+        XCTAssertLessThan(rmse, 0.05)
+    }
+
+    func testAnchoredZoomAndOpticalLoupeBounds() {
+        let container = CGSize(width: 400, height: 300)
+        let fitted = CGSize(width: 400, height: 225)
+        let anchor = CGPoint(x: 300, y: 120)
+
+        let beforeNorm = ZoomViewportMath.normalizedDesktopPoint(
+            for: anchor,
+            containerSize: container,
+            fittedSize: fitted,
+            zoom: 1.0,
+            panOffset: .zero
+        )
+        let zoomed = ZoomViewportMath.anchoredZoom(
+            currentZoom: 1.0,
+            currentPan: .zero,
+            scaleRatio: 2.0,
+            anchorInContainer: anchor,
+            containerSize: container,
+            fittedSize: fitted
+        )
+        XCTAssertEqual(zoomed.zoom, 2.0, accuracy: 0.001)
+        let afterNorm = ZoomViewportMath.normalizedDesktopPoint(
+            for: anchor,
+            containerSize: container,
+            fittedSize: fitted,
+            zoom: zoomed.zoom,
+            panOffset: zoomed.panOffset
+        )
+        XCTAssertNotNil(beforeNorm)
+        XCTAssertNotNil(afterNorm)
+        // Underlying point stays closely anchored under the pinch center
+        XCTAssertLessThan(abs(beforeNorm!.x - afterNorm!.x), 0.02)
+        XCTAssertLessThan(abs(beforeNorm!.y - afterNorm!.y), 0.02)
+
+        // Loupe near top edge must flip/clamp inside bounds without clipping
+        let topLoupe = ZoomViewportMath.loupeCenter(
+            forFinger: CGPoint(x: 50, y: 12),
+            containerSize: container,
+            loupeDiameter: 116,
+            topSafeMargin: 16
+        )
+        XCTAssertGreaterThanOrEqual(topLoupe.x, 58)
+        XCTAssertGreaterThanOrEqual(topLoupe.y, 16 + 58)
+        XCTAssertLessThanOrEqual(topLoupe.x, container.width - 58)
+    }
+
+    func testV3ProtocolAndDirectoryPulseFields() throws {
+        let chunk = LapDuoClientEnvelope.fileTransferChunk(
+            transferId: "tx01",
+            fileName: "quote.png",
+            mimeType: "image/png",
+            totalSize: 1024,
+            chunkIndex: 0,
+            totalChunks: 1,
+            dataBase64: "AQID",
+            autoClipboard: true
+        )
+        let encoded = try JSONEncoder().encode(chunk)
+        let decoded = try JSONDecoder().decode(LapDuoClientEnvelope.self, from: encoded)
+        XCTAssertEqual(decoded.type, "file_transfer_chunk")
+        XCTAssertEqual(decoded.fileName, "quote.png")
+        XCTAssertEqual(decoded.autoClipboard, true)
+
+        let record = AnywhereDirectoryRecord(
+            hostName: "DESKTOP-V8937FN",
+            lanIp: "192.168.0.48",
+            lanPort: 9480,
+            updatedAtEpoch: 1798600000,
+            cpuPercent: 18,
+            memPercent: 64,
+            activeApp: "WeChat",
+            audioReady: true
+        )
+        let sealed = try AnywhereDirectoryRecord.seal(record, deviceID: "554310076")
+        let opened = AnywhereDirectoryRecord.open(sealed, deviceID: "554310076")
+        XCTAssertEqual(opened?.cpuPercent, 18)
+        XCTAssertEqual(opened?.memPercent, 64)
+        XCTAssertEqual(opened?.activeApp, "WeChat")
+        XCTAssertEqual(opened?.audioReady, true)
+    }
 }

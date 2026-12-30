@@ -113,9 +113,11 @@ struct UpperScreenStageView: View {
                     .position(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
                     .allowsHitTesting(false)
 
-                    // Native multi-touch Direct Touchscreen Overlay (Tap, Double-Tap, Long-Press Right-Click, 1-Finger Drag, 2-Finger Scroll/Pan/Pinch)
+                    // Native multi-touch Direct Touchscreen Overlay (Tap, Double-Tap, Long-Press Right-Click, 1-Finger Drag,
+                    // 2-Finger Anchored Pinch & Pan, 3-Finger Reset 1.0x, and Precision Optical Loupe)
                     DirectTouchScreenOverlay(
                         isDirectTouchEnabled: session.pointerMode == .directTouch,
+                        isLoupePrecisionMode: session.isLoupePrecisionMode,
                         fittedRect: fittedRect,
                         effectiveZoom: effectiveZoom,
                         panOffset: panOffset,
@@ -138,23 +140,59 @@ struct UpperScreenStageView: View {
                         onScrollDelta: { dx, dy in
                             session.sendScroll(dx: dx, dy: dy)
                         },
-                        onPinchScaleChanged: { ratio in
-                            let nextZoom = min(4.0, max(1.0, session.zoomScale * ratio))
-                            session.zoomScale = nextZoom
-                            if nextZoom <= 1.02 {
-                                manualPanOffset = .zero
-                            }
+                        onPinchAnchoredChanged: { ratio, centroid in
+                            let nextState = ZoomViewportMath.anchoredZoom(
+                                currentZoom: session.zoomScale,
+                                currentPan: manualPanOffset,
+                                scaleRatio: ratio,
+                                anchorInContainer: centroid,
+                                containerSize: containerSize,
+                                fittedSize: fittedRect.size,
+                                minZoom: 1.0,
+                                maxZoom: 3.5
+                            )
+                            session.zoomScale = nextState.zoom
+                            manualPanOffset = nextState.panOffset
                         },
                         onPanOffsetDelta: { delta in
-                            let maxPanX = (fittedRect.width * (effectiveZoom - 1.0)) * 0.5
-                            let maxPanY = (fittedRect.height * (effectiveZoom - 1.0)) * 0.5
-                            manualPanOffset = CGSize(
-                                width: max(-maxPanX, min(maxPanX, manualPanOffset.width + delta.width)),
-                                height: max(-maxPanY, min(maxPanY, manualPanOffset.height + delta.height))
+                            let proposed = CGSize(
+                                width: manualPanOffset.width + delta.width,
+                                height: manualPanOffset.height + delta.height
                             )
+                            manualPanOffset = ZoomViewportMath.clampPan(
+                                proposed,
+                                fittedSize: fittedRect.size,
+                                zoom: effectiveZoom
+                            )
+                        },
+                        onThreeFingerTap: {
+                            if session.zoomScale > 1.02 {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                    session.zoomScale = 1.0
+                                    manualPanOffset = .zero
+                                }
+                            }
+                        },
+                        onLoupeUpdate: { active, fingerPt, normPt in
+                            stage.loupeActive = active
+                            stage.loupeFingerPoint = fingerPt
+                            stage.loupeNormalizedPoint = normPt
                         }
                     )
                     .frame(width: containerSize.width, height: containerSize.height)
+
+                    // Precision Optical Magnifier Loupe (zero buttons — pure visual optical aid!)
+                    if stage.loupeActive {
+                        opticalPrecisionLoupe(
+                            frameImage: stage.currentFrameImage,
+                            fingerPoint: stage.loupeFingerPoint,
+                            normPoint: stage.loupeNormalizedPoint,
+                            fittedSize: fittedRect.size,
+                            containerSize: containerSize,
+                            topSafeMargin: max(12, topCameraInset)
+                        )
+                        .allowsHitTesting(false)
+                    }
                 } else {
                     VStack(spacing: 10) {
                         ProgressView()
@@ -220,6 +258,76 @@ struct UpperScreenStageView: View {
             width: w,
             height: h
         )
+    }
+
+    @ViewBuilder
+    private func opticalPrecisionLoupe(
+        frameImage: UIImage?,
+        fingerPoint: CGPoint,
+        normPoint: CGPoint,
+        fittedSize: CGSize,
+        containerSize: CGSize,
+        topSafeMargin: CGFloat
+    ) -> some View {
+        let diameter: CGFloat = 116
+        let magnification: CGFloat = 2.4
+        let loupeW = max(240, fittedSize.width * magnification)
+        let loupeH = max(160, fittedSize.height * magnification)
+        let center = ZoomViewportMath.loupeCenter(
+            forFinger: fingerPoint,
+            containerSize: containerSize,
+            loupeDiameter: diameter,
+            topSafeMargin: topSafeMargin
+        )
+
+        ZStack {
+            Circle()
+                .fill(Color(red: 0.06, green: 0.065, blue: 0.08))
+
+            if let img = frameImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: loupeW, height: loupeH)
+                    .offset(
+                        x: (0.5 - normPoint.x) * loupeW,
+                        y: (0.5 - normPoint.y) * loupeH
+                    )
+            } else {
+                Text(String(format: "%.0f, %.0f", normPoint.x * stage.remoteScreenSize.width, normPoint.y * stage.remoteScreenSize.height))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(LapDuoTheme.emerald)
+            }
+
+            // Emerald precision crosshair
+            Rectangle()
+                .fill(LapDuoTheme.emerald.opacity(0.92))
+                .frame(width: 18, height: 1.2)
+            Rectangle()
+                .fill(LapDuoTheme.emerald.opacity(0.92))
+                .frame(width: 1.2, height: 18)
+            Circle()
+                .stroke(Color.black.opacity(0.55), lineWidth: 1.6)
+                .frame(width: 7, height: 7)
+            Circle()
+                .fill(LapDuoTheme.emerald)
+                .frame(width: 4, height: 4)
+        }
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
+        .overlay(
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.75), LapDuoTheme.emerald.opacity(0.85)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2.0
+                )
+        )
+        .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 6)
+        .position(center)
     }
 }
 

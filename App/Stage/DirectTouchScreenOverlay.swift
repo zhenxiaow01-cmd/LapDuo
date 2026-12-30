@@ -11,6 +11,7 @@ import UIKit
 /// - 2-Finger Pinch: Fluid 1.0x–4.0x magnification with live clamping.
 struct DirectTouchScreenOverlay: UIViewRepresentable {
     var isDirectTouchEnabled: Bool
+    var isLoupePrecisionMode: Bool
     var fittedRect: CGRect
     var effectiveZoom: CGFloat
     var panOffset: CGSize
@@ -22,8 +23,10 @@ struct DirectTouchScreenOverlay: UIViewRepresentable {
     var onDragMove: (Double, Double) -> Void
     var onDragEnd: (Double, Double) -> Void
     var onScrollDelta: (Double, Double) -> Void
-    var onPinchScaleChanged: (CGFloat) -> Void
+    var onPinchAnchoredChanged: (CGFloat, CGPoint) -> Void
     var onPanOffsetDelta: (CGSize) -> Void
+    var onThreeFingerTap: () -> Void
+    var onLoupeUpdate: (Bool, CGPoint, CGPoint) -> Void
 
     func makeUIView(context: Context) -> DirectTouchScreenUIView {
         let view = DirectTouchScreenUIView()
@@ -39,6 +42,7 @@ struct DirectTouchScreenOverlay: UIViewRepresentable {
 
     private func applyProps(to view: DirectTouchScreenUIView) {
         view.isDirectTouchEnabled = isDirectTouchEnabled
+        view.isLoupePrecisionMode = isLoupePrecisionMode
         view.fittedRect = fittedRect
         view.effectiveZoom = effectiveZoom
         view.panOffset = panOffset
@@ -49,13 +53,16 @@ struct DirectTouchScreenOverlay: UIViewRepresentable {
         view.onDragMove = onDragMove
         view.onDragEnd = onDragEnd
         view.onScrollDelta = onScrollDelta
-        view.onPinchScaleChanged = onPinchScaleChanged
+        view.onPinchAnchoredChanged = onPinchAnchoredChanged
         view.onPanOffsetDelta = onPanOffsetDelta
+        view.onThreeFingerTap = onThreeFingerTap
+        view.onLoupeUpdate = onLoupeUpdate
     }
 }
 
 final class DirectTouchScreenUIView: UIView {
     var isDirectTouchEnabled: Bool = true
+    var isLoupePrecisionMode: Bool = false
     var fittedRect: CGRect = .zero
     var effectiveZoom: CGFloat = 1.0
     var panOffset: CGSize = .zero
@@ -67,16 +74,22 @@ final class DirectTouchScreenUIView: UIView {
     var onDragMove: ((Double, Double) -> Void)?
     var onDragEnd: ((Double, Double) -> Void)?
     var onScrollDelta: ((Double, Double) -> Void)?
-    var onPinchScaleChanged: ((CGFloat) -> Void)?
+    var onPinchAnchoredChanged: ((CGFloat, CGPoint) -> Void)?
     var onPanOffsetDelta: ((CGSize) -> Void)?
+    var onThreeFingerTap: (() -> Void)?
+    var onLoupeUpdate: ((Bool, CGPoint, CGPoint) -> Void)?
 
     private var activeTouches: Set<UITouch> = []
     private var primaryTouch: UITouch?
     private var primaryStartPt: CGPoint = .zero
     private var primaryStartNorm: CGPoint?
     private var isDraggingLeft: Bool = false
+    private var isTrackingLoupe: Bool = false
     private var didFireLongPress: Bool = false
     private var didUseMultiTouch: Bool = false
+    private var maxTouchCountInGesture: Int = 0
+    private var multiTouchStartTime: TimeInterval = 0
+    private var multiTouchMovedDistance: CGFloat = 0
     private var longPressWork: DispatchWorkItem?
     private var lastDragEmitTime: TimeInterval = 0
 
@@ -109,6 +122,13 @@ final class DirectTouchScreenUIView: UIView {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let wasEmpty = activeTouches.isEmpty
         activeTouches.formUnion(touches)
+        if wasEmpty {
+            maxTouchCountInGesture = activeTouches.count
+            multiTouchStartTime = CACurrentMediaTime()
+            multiTouchMovedDistance = 0
+        } else {
+            maxTouchCountInGesture = max(maxTouchCountInGesture, activeTouches.count)
+        }
 
         if wasEmpty, activeTouches.count == 1, let t = touches.first {
             primaryTouch = t
@@ -116,15 +136,27 @@ final class DirectTouchScreenUIView: UIView {
             primaryStartPt = pt
             primaryStartNorm = normalizedPoint(for: pt)
             isDraggingLeft = false
+            isTrackingLoupe = false
             didFireLongPress = false
             didUseMultiTouch = false
             scrollRatchet.reset()
 
-            if isDirectTouchEnabled, let startNorm = primaryStartNorm {
+            if isLoupePrecisionMode, let startNorm = primaryStartNorm {
+                isTrackingLoupe = true
+                onLoupeUpdate?(true, pt, startNorm)
+                onDragMove?(Double(startNorm.x), Double(startNorm.y))
+                Task { @MainActor in
+                    TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                }
+            } else if isDirectTouchEnabled, let startNorm = primaryStartNorm {
                 scheduleLongPress(atScreenPt: pt, norm: startNorm)
             }
         } else if activeTouches.count >= 2 {
             cancelLongPress()
+            if isTrackingLoupe {
+                isTrackingLoupe = false
+                onLoupeUpdate?(false, .zero, .zero)
+            }
             if isDraggingLeft, let t = primaryTouch, let norm = normalizedPoint(for: t.location(in: self)) {
                 isDraggingLeft = false
                 onDragEnd?(Double(norm.x), Double(norm.y))
@@ -142,6 +174,7 @@ final class DirectTouchScreenUIView: UIView {
             let pair = twoFingerMetrics()
             let dx = pair.centroid.x - lastTwoFingerCentroid.x
             let dy = pair.centroid.y - lastTwoFingerCentroid.y
+            multiTouchMovedDistance += hypot(dx, dy)
             let prevDist = lastTwoFingerDist
             lastTwoFingerDist = pair.distance
             lastTwoFingerCentroid = pair.centroid
@@ -149,13 +182,13 @@ final class DirectTouchScreenUIView: UIView {
             if prevDist > 20 && pair.distance > 20 {
                 let ratio = pair.distance / prevDist
                 if abs(ratio - 1.0) > 0.004 {
-                    onPinchScaleChanged?(ratio)
+                    onPinchAnchoredChanged?(ratio, pair.centroid)
                 }
             }
 
             if effectiveZoom > 1.05 {
                 onPanOffsetDelta?(CGSize(width: dx, height: dy))
-            } else {
+            } else if activeTouches.count == 2 {
                 let ticks = scrollRatchet.consume(dx: dx, dy: dy)
                 if ticks.ticksX != 0 || ticks.ticksY != 0 {
                     Task { @MainActor in
@@ -163,6 +196,19 @@ final class DirectTouchScreenUIView: UIView {
                     }
                 }
                 onScrollDelta?(Double(dx) * 2.0, Double(-dy) * 2.4)
+            }
+            return
+        }
+
+        if isTrackingLoupe, let t = primaryTouch, touches.contains(t) {
+            let pt = t.location(in: self)
+            if let norm = normalizedPoint(for: pt) {
+                onLoupeUpdate?(true, pt, norm)
+                let now = CACurrentMediaTime()
+                if now - lastDragEmitTime >= 0.014 {
+                    lastDragEmitTime = now
+                    onDragMove?(Double(norm.x), Double(norm.y))
+                }
             }
             return
         }
@@ -202,7 +248,17 @@ final class DirectTouchScreenUIView: UIView {
 
         if endedPrimary {
             cancelLongPress()
-            if isDraggingLeft {
+            if isTrackingLoupe {
+                isTrackingLoupe = false
+                onLoupeUpdate?(false, .zero, .zero)
+                if !didUseMultiTouch, let norm = normalizedPoint(for: endPt) ?? primaryStartNorm {
+                    spawnTouchRipple(at: endPt, isRightClick: false)
+                    Task { @MainActor in
+                        TapticEngineManager.shared.trackpadPressDown()
+                    }
+                    onTapClick?(Double(norm.x), Double(norm.y))
+                }
+            } else if isDraggingLeft {
                 isDraggingLeft = false
                 if let norm = normalizedPoint(for: endPt) ?? primaryStartNorm {
                     onDragEnd?(Double(norm.x), Double(norm.y))
@@ -229,15 +285,28 @@ final class DirectTouchScreenUIView: UIView {
         }
 
         if activeTouches.isEmpty {
+            let gestureDuration = CACurrentMediaTime() - multiTouchStartTime
+            if maxTouchCountInGesture >= 3 && gestureDuration <= 0.34 && multiTouchMovedDistance < 28 {
+                Task { @MainActor in
+                    TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                }
+                onThreeFingerTap?()
+            }
             didUseMultiTouch = false
             didFireLongPress = false
             isDraggingLeft = false
+            isTrackingLoupe = false
+            maxTouchCountInGesture = 0
             lastTwoFingerDist = 0
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         cancelLongPress()
+        if isTrackingLoupe {
+            isTrackingLoupe = false
+            onLoupeUpdate?(false, .zero, .zero)
+        }
         if isDraggingLeft, let norm = primaryStartNorm {
             isDraggingLeft = false
             onDragEnd?(Double(norm.x), Double(norm.y))
@@ -247,6 +316,7 @@ final class DirectTouchScreenUIView: UIView {
         primaryStartNorm = nil
         didUseMultiTouch = false
         didFireLongPress = false
+        maxTouchCountInGesture = 0
     }
 
     private func scheduleLongPress(atScreenPt pt: CGPoint, norm: CGPoint) {

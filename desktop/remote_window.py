@@ -16,10 +16,11 @@ import subprocess
 import sys
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QKeyEvent
+from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from client_transport import LapDuoDesktopTransport
 from remote_canvas import RemoteDesktopCanvas
+from win_audio_player import WinMMRemoteAudioPlayer
 
 ANSI_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
@@ -68,16 +70,16 @@ QPushButton {
 }
 QPushButton:hover {
     background-color: #2A3142;
-    border-color: rgba(255, 138, 0, 0.55);
+    border-color: rgba(16, 197, 155, 0.60);
 }
 QPushButton#PrimaryBtn {
-    background-color: #FF8A00;
+    background-color: #10C59B;
     color: #090B10;
     font-weight: 700;
     border: none;
 }
 QPushButton#PrimaryBtn:hover {
-    background-color: #FFA02E;
+    background-color: #20DCAD;
 }
 QPushButton#DangerBtn {
     background-color: rgba(239, 68, 68, 0.16);
@@ -183,10 +185,13 @@ class RemoteSessionWindow(QMainWindow):
         host_name = str(auth_info.get("hostName") or "远程电脑")
         code = str(auth_info.get("deviceCode") or "")
         code_disp = f"{code[:3]} {code[3:6]} {code[6:]}" if len(code) == 9 else code
-        self.setWindowTitle(f"折本 LapDuo 远控 — {host_name} ({code_disp})")
+        self.setWindowTitle(f"折本 LapDuo V3.0 远控 — {host_name} ({code_disp})")
         self.resize(1280, 820)
         self.setMinimumSize(860, 540)
+        self.setAcceptDrops(True)
         self.setStyleSheet(WINDOW_QSS)
+        self._audio_enabled = False
+        self._audio_player = WinMMRemoteAudioPlayer()
 
         root = QWidget(objectName="RootContainer")
         self.setCentralWidget(root)
@@ -227,9 +232,28 @@ class RemoteSessionWindow(QMainWindow):
 
         bar.addStretch(1)
 
-        btn_win = QPushButton("窗口切换")
-        btn_win.clicked.connect(self._open_window_switcher)
-        bar.addWidget(btn_win)
+        self.audio_btn = QPushButton("声音: 关")
+        self.audio_btn.setToolTip("实时回传远程电脑系统声音（微信语音/视频/提示音）")
+        self.audio_btn.clicked.connect(self._toggle_audio)
+        bar.addWidget(self.audio_btn)
+
+        btn_send_file = QPushButton("传文件")
+        btn_send_file.setToolTip("选择文件/图片直传到电脑并写入剪贴板（也支持直接拖入窗口）")
+        btn_send_file.clicked.connect(self._pick_and_send_file)
+        bar.addWidget(btn_send_file)
+
+        btn_apps = QPushButton("应用直达 ▾")
+        apps_menu = QMenu(btn_apps)
+        for label, query in (("微信 (WeChat)", "wechat"), ("浏览器 (Chrome/Edge)", "chrome"), ("Antigravity", "antigravity")):
+            act = QAction(label, apps_menu)
+            act.triggered.connect(lambda _checked=False, q=query: self.transport.focus_window(title_query=q))
+            apps_menu.addAction(act)
+        apps_menu.addSeparator()
+        act_all = QAction("查看全部活跃窗口...", apps_menu)
+        act_all.triggered.connect(self._open_window_switcher)
+        apps_menu.addAction(act_all)
+        btn_apps.setMenu(apps_menu)
+        bar.addWidget(btn_apps)
 
         btn_hotkeys = QPushButton("快捷键 ▾")
         hk_menu = QMenu(btn_hotkeys)
@@ -318,6 +342,7 @@ class RemoteSessionWindow(QMainWindow):
         # Bind transport signals
         self.transport.ldf2_frame.connect(self.canvas.apply_ldf2_frame)
         self.transport.ldf1_frame.connect(self.canvas.apply_ldf1_frame)
+        self.transport.audio_frame.connect(self._audio_player.enqueue)
         self.transport.stats_updated.connect(self._on_stats_updated)
         self.transport.windows_updated.connect(self._on_windows_updated)
         self.transport.terminal_output.connect(self._on_terminal_output)
@@ -366,6 +391,47 @@ class RemoteSessionWindow(QMainWindow):
             self.show_toast(f"已同步剪贴板 ({len(txt)} 字)")
         else:
             self.show_toast("本机剪贴板为空")
+
+    def _toggle_audio(self) -> None:
+        self._audio_enabled = not self._audio_enabled
+        if self._audio_enabled:
+            self._audio_player.start()
+            self.transport.set_audio_enabled(True)
+            self.audio_btn.setText("声音: 开")
+            self.audio_btn.setObjectName("PrimaryBtn")
+        else:
+            self.transport.set_audio_enabled(False)
+            self._audio_player.stop()
+            self.audio_btn.setText("声音: 关")
+            self.audio_btn.setObjectName("")
+        self.audio_btn.style().unpolish(self.audio_btn)
+        self.audio_btn.style().polish(self.audio_btn)
+        self.canvas.setFocus()
+
+    def _pick_and_send_file(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择要隔空发送到远程电脑的文件或图片")
+        for p in paths[:5]:
+            self.transport.send_file_path(p, auto_clipboard=True)
+        self.canvas.setFocus()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        sent = 0
+        for u in urls[:5]:
+            local = u.toLocalFile()
+            if local and os.path.isfile(local):
+                self.transport.send_file_path(local, auto_clipboard=True)
+                sent += 1
+        if sent:
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
 
     def _open_window_switcher(self) -> None:
         self.transport.list_windows()
@@ -449,6 +515,9 @@ class RemoteSessionWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._audio_enabled:
+            self.transport.set_audio_enabled(False)
+        self._audio_player.stop()
         self.transport.disconnect_session()
         self.session_closed.emit()
         super().closeEvent(event)

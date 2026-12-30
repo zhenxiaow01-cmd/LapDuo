@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-折本 LapDuo 独立桌面程序 (`lapduo_desktop.py` v1.3.0)
+折本 LapDuo 独立桌面程序 (`lapduo_desktop.py` v3.0.0)
 =====================================================
 Sunlogin-style standalone Windows desktop remote controller:
 - Tab 1 (主控端): Enter 9-digit Device ID (e.g. `554 310 076`) or click a saved PC card to connect
@@ -16,6 +16,10 @@ from pathlib import Path
 import subprocess
 import sys
 import urllib.request
+
+_DESKTOP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _DESKTOP_DIR not in sys.path:
+    sys.path.insert(0, _DESKTOP_DIR)
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon
@@ -169,7 +173,7 @@ class LapDuoDesktopHub(QMainWindow):
         self._pending_target: dict = {}
         self._formatting_id = False
 
-        self.setWindowTitle("折本 LapDuo 桌面远控端 v1.4.0")
+        self.setWindowTitle("折本 LapDuo 桌面远控端 v3.0.0")
         self.resize(680, 620)
         self.setMinimumSize(620, 540)
         self.setStyleSheet(HUB_QSS)
@@ -196,7 +200,7 @@ class LapDuoDesktopHub(QMainWindow):
         title_col.addWidget(s_lbl)
         hdr.addLayout(title_col)
         hdr.addStretch(1)
-        ver_badge = QLabel("v1.4.0")
+        ver_badge = QLabel("v3.0.0")
         ver_badge.setStyleSheet(
             "background: rgba(255,138,0,0.16); color: #FF8A00; border: 1px solid rgba(255,138,0,0.4);"
             "border-radius: 10px; padding: 3px 10px; font-weight: 700; font-size: 12px;"

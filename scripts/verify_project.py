@@ -111,6 +111,8 @@ def verify_structure() -> None:
         "Packages/LapDuoCore/Sources/LapDuoCore/P2P/UDPP2PCodec.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Input/TrackpadKinematics.swift",
         "Packages/LapDuoCore/Sources/LapDuoCore/Macros/AIMacroModels.swift",
+        "Packages/LapDuoCore/Sources/LapDuoCore/Audio/LapDuoAudioCodec.swift",
+        "Packages/LapDuoCore/Sources/LapDuoCore/Input/ZoomViewportMath.swift",
         "Packages/LapDuoCore/Tests/LapDuoCoreTests/LapDuoCoreTests.swift",
         "App/Root/LapDuoApp.swift",
         "App/Root/LapDuoRootView.swift",
@@ -121,6 +123,8 @@ def verify_structure() -> None:
         "App/Session/LapDuoSettingsStore.swift",
         "App/Session/AnywhereRelayTransport.swift",
         "App/Session/UDPP2PTransport.swift",
+        "App/Session/RemoteAudioPlayer.swift",
+        "App/Session/NetworkPathMonitor.swift",
         "App/Session/RemoteSessionClient.swift",
         "App/Stage/TailRemoteHEVCStageView.swift",
         "App/Stage/RemoteVideoStageModel.swift",
@@ -138,6 +142,7 @@ def verify_structure() -> None:
         "App/Deck/LowerDeckContainerView.swift",
         "App/Sheets/WindowSwitcherSheet.swift",
         "App/Sheets/AIMacroEditorSheet.swift",
+        "App/Sheets/QuickTransferSheet.swift",
         "App/Connect/QRScannerSheet.swift",
         "App/Connect/ConnectionHubView.swift",
         "App/Assets.xcassets/Contents.json",
@@ -152,10 +157,13 @@ def verify_structure() -> None:
         "host/screen_capture.py",
         "host/tailremote_sidecar.py",
         "host/udp_p2p.py",
+        "host/audio_capture.py",
+        "host/file_transfer.py",
         "host/lapduo_host.py",
         "host/start_host.bat",
         "desktop/client_settings.py",
         "desktop/client_transport.py",
+        "desktop/win_audio_player.py",
         "desktop/remote_canvas.py",
         "desktop/remote_window.py",
         "desktop/lapduo_desktop.py",
@@ -219,13 +227,13 @@ def verify_configs_and_protocol() -> None:
     proj = (ROOT / "project.yml").read_text(encoding="utf-8")
     check("PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote" in proj, "Missing bundle ID in project.yml")
     check('TARGETED_DEVICE_FAMILY: "1,2"' in proj, "Missing TARGETED_DEVICE_FAMILY 1,2 in project.yml")
-    check('MARKETING_VERSION: "2.2.3"' in proj, "Version mismatch in project.yml")
+    check('MARKETING_VERSION: "3.0.0"' in proj, "Version mismatch in project.yml")
 
     appsrc = json.loads((ROOT / "appsource.json").read_text(encoding="utf-8"))
     app0 = appsrc["apps"][0]
     check(app0["bundleIdentifier"] == "com.lapduo.remote", "Bundle ID mismatch in appsource.json")
-    check(app0["version"] == "2.2.3", "Version mismatch in appsource.json")
-    check(app0["downloadURL"].endswith("/v2.2.3/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
+    check(app0["version"] == "3.0.0", "Version mismatch in appsource.json")
+    check(app0["downloadURL"].endswith("/v3.0.0/LapDuo-unsigned.ipa"), "Unexpected downloadURL in appsource.json")
 
     import tailremote_sidecar
     redacted = tailremote_sidecar.redact_url_secret("http://192.168.0.48:7444/t/SECRET99")

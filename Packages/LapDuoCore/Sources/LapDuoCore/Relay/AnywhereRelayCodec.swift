@@ -58,6 +58,12 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
     public let relayReady: Bool
     public let passwordRequired: Bool
     public let updatedAtEpoch: Int64
+    // V3.0 Live Workstation Pulse Telemetry (optional & 100% backward-compatible)
+    public let cpuPercent: Int?
+    public let memPercent: Int?
+    public let activeApp: String?
+    public let audioReady: Bool?
+    public let previewJpegBase64: String?
 
     public init(
         hostName: String,
@@ -69,7 +75,12 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
         hevcTailscaleUrl: String? = nil,
         relayReady: Bool = true,
         passwordRequired: Bool = false,
-        updatedAtEpoch: Int64
+        updatedAtEpoch: Int64,
+        cpuPercent: Int? = nil,
+        memPercent: Int? = nil,
+        activeApp: String? = nil,
+        audioReady: Bool? = nil,
+        previewJpegBase64: String? = nil
     ) {
         self.hostName = hostName
         self.lanIp = lanIp
@@ -81,10 +92,16 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
         self.relayReady = relayReady
         self.passwordRequired = passwordRequired
         self.updatedAtEpoch = updatedAtEpoch
+        self.cpuPercent = cpuPercent
+        self.memPercent = memPercent
+        self.activeApp = activeApp
+        self.audioReady = audioReady
+        self.previewJpegBase64 = previewJpegBase64
     }
 
     enum CodingKeys: String, CodingKey {
         case hostName, lanIp, lanPort, tailscaleIp, publicWssUrl, hevcDirectUrl, hevcTailscaleUrl, relayReady, passwordRequired, updatedAtEpoch
+        case cpuPercent, memPercent, activeApp, audioReady, previewJpegBase64
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,6 +116,11 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
         self.relayReady = try c.decodeIfPresent(Bool.self, forKey: .relayReady) ?? true
         self.passwordRequired = try c.decodeIfPresent(Bool.self, forKey: .passwordRequired) ?? false
         self.updatedAtEpoch = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpoch) ?? 0
+        self.cpuPercent = try c.decodeIfPresent(Int.self, forKey: .cpuPercent)
+        self.memPercent = try c.decodeIfPresent(Int.self, forKey: .memPercent)
+        self.activeApp = try c.decodeIfPresent(String.self, forKey: .activeApp)
+        self.audioReady = try c.decodeIfPresent(Bool.self, forKey: .audioReady)
+        self.previewJpegBase64 = try c.decodeIfPresent(String.self, forKey: .previewJpegBase64)
     }
 
     public static func seal(_ record: AnywhereDirectoryRecord, deviceID: String, nonce: Data? = nil) throws -> Data {

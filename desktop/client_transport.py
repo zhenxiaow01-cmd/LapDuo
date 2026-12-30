@@ -308,6 +308,7 @@ class LapDuoDesktopTransport(QObject):
     auth_succeeded = Signal(dict)
     ldf2_frame = Signal(int, int, int, int, float, float, bool, list)
     ldf1_frame = Signal(int, int, float, float, object)
+    audio_frame = Signal(bytes)
     windows_updated = Signal(list)
     terminal_output = Signal(str)
     clipboard_received = Signal(str)
@@ -412,6 +413,52 @@ class LapDuoDesktopTransport(QObject):
     def send_terminal_input(self, command: str) -> None:
         if command:
             self.send_message({"type": "terminal_input", "command": command})
+
+    def set_audio_enabled(self, enabled: bool) -> None:
+        self.send_message({"type": "audio_config", "enabled": bool(enabled)})
+
+    def send_file_path(self, file_path: str, auto_clipboard: bool = True) -> None:
+        if not self._active:
+            return
+        asyncio.run_coroutine_threadsafe(self._upload_file_async(file_path, auto_clipboard), self._loop)
+
+    async def _upload_file_async(self, file_path: str, auto_clipboard: bool) -> None:
+        import mimetypes
+        if not os.path.isfile(file_path):
+            self.toast_received.emit("文件不存在")
+            return
+        size = os.path.getsize(file_path)
+        if size <= 0 or size > 24 * 1024 * 1024:
+            self.toast_received.emit("文件为空或超过 24MB 限制")
+            return
+        name = os.path.basename(file_path)
+        mime, _ = mimetypes.guess_type(name)
+        mime = mime or "application/octet-stream"
+        chunk_size = 48 * 1024
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        total_chunks = max(1, (len(raw) + chunk_size - 1) // chunk_size)
+        tid = f"pc_{secrets.token_hex(4)}"
+        self.toast_received.emit(f"正在隔空传输 {name} ...")
+        for idx in range(total_chunks):
+            if not self._active:
+                return
+            part = raw[idx * chunk_size : (idx + 1) * chunk_size]
+            self._enqueue_nowait(
+                {
+                    "type": "file_transfer_chunk",
+                    "transferId": tid,
+                    "fileName": name,
+                    "mimeType": mime,
+                    "totalSize": len(raw),
+                    "chunkIndex": idx,
+                    "totalChunks": total_chunks,
+                    "dataBase64": base64.b64encode(part).decode("ascii"),
+                    "autoClipboard": auto_clipboard,
+                }
+            )
+            if total_chunks > 1:
+                await asyncio.sleep(0.012)
 
     # ------------------------------------------------------------------
     # Async Session Lifecycle
@@ -901,7 +948,11 @@ class LapDuoDesktopTransport(QObject):
                 for ptype, topic, payload in _mqtt_decode(data):
                     if ptype != 3 or topic != recv_topic:
                         continue
-                    if (len(payload) >= 24 and payload[:4] == LDF2_MAGIC) or (len(payload) > 20 and payload[:4] == LDF1_MAGIC):
+                    if (
+                        (len(payload) >= 24 and payload[:4] == LDF2_MAGIC)
+                        or (len(payload) > 20 and payload[:4] == LDF1_MAGIC)
+                        or (len(payload) > 16 and payload[:4] == b"LDA1")
+                    ):
                         self._handle_binary_frame(payload)
                     else:
                         txt = payload.decode("utf-8", errors="replace")
@@ -966,6 +1017,10 @@ class LapDuoDesktopTransport(QObject):
             self.stats_updated.emit(fps, self._last_rtt_ms, kbps, self._route_label)
 
     def _handle_binary_frame(self, data: bytes) -> None:
+        if len(data) > 16 and data[:4] == b"LDA1":
+            self.audio_frame.emit(data)
+            return
+
         if len(data) >= 24 and data[:4] == LDF2_MAGIC:
             _, sw, sh, fw, fh, cx_u16, cy_u16, seq, flags, tile_count = struct.unpack(">4sHHHHHHIHH", data[:24])
             if seq > 0 and tile_count > 0:

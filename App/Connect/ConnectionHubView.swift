@@ -93,9 +93,12 @@ struct ConnectionHubView: View {
                     }
 
                     // Photorealistic Laptop Hero Stage (glides up when Half-Sheet opens; flies 1:1 into desktop on wake!)
+                    let _ = session.snapshotRevision
+                    let currentPulse = activeHost.flatMap { session.hostPulses[$0.id] }
                     PhotorealLaptopHeroView(
                         activeHost: activeHost,
                         cachedSnapshot: activeHost.flatMap { session.lastSnapshot(for: $0) },
+                        livePulse: currentPulse,
                         isRemoteLocked: isRemoteLockedPreview,
                         isWaking: isConnecting,
                         flyInProgress: p,
@@ -158,6 +161,14 @@ struct ConnectionHubView: View {
         }
         .onAppear {
             gyro.start()
+            if let host = activeHost {
+                session.refreshLivePulse(for: host)
+            }
+        }
+        .onChange(of: selectedHostIndex) { _, _ in
+            if let host = activeHost {
+                session.refreshLivePulse(for: host)
+            }
         }
         .onDisappear {
             gyro.stop()
@@ -262,9 +273,12 @@ struct ConnectionHubView: View {
                         .shadow(color: isRemoteLockedPreview ? Color.clear : LapDuoTheme.emerald.opacity(0.45), radius: 4)
 
                     if let host = activeHost {
+                        let pulse = session.hostPulses[host.id]
                         Text(isRemoteLockedPreview
                              ? "已锁定 · \(host.formattedDeviceCode)"
-                             : "P2P 免密就绪 · \(host.formattedDeviceCode)")
+                             : (pulse?.isOnline == true
+                                ? "实况在线 · \(pulse?.activeApp ?? host.formattedDeviceCode)"
+                                : "P2P 免密就绪 · \(host.formattedDeviceCode)"))
                             .font(.system(size: isCompactCover ? 10.5 : 11.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(LapDuoTheme.porcelainSoft)
                             .lineLimit(1)
@@ -279,26 +293,55 @@ struct ConnectionHubView: View {
 
             Spacer(minLength: 6)
 
-            // Right single hero metric (shows real measured RTT once measured, or clean ready indicator)
-            VStack(alignment: .trailing, spacing: 2) {
-                if session.hasMeasuredLatency {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text("\(max(1, session.latencyMs))")
-                            .font(.system(size: isCompactCover ? 19 : 25, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(LapDuoTheme.porcelainInk)
-                        Text("ms")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            // Right single hero metric + subtle live workstation pulse refresh trigger
+            HStack(spacing: 8) {
+                if let host = activeHost {
+                    Button {
+                        TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                        session.refreshLivePulse(for: host)
+                        flashToast("正在刷新电脑实况画面与负载...")
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(LapDuoTheme.porcelainSoft)
+                            .rotationEffect(.degrees(session.isRefreshingLivePulse ? 360 : 0))
+                            .animation(
+                                session.isRefreshingLivePulse
+                                    ? .linear(duration: 0.85).repeatForever(autoreverses: false)
+                                    : .default,
+                                value: session.isRefreshingLivePulse
+                            )
+                            .frame(width: 26, height: 26)
+                            .background(
+                                Circle()
+                                    .fill(LapDuoTheme.porcelainCard)
+                                    .overlay(Circle().strokeBorder(LapDuoTheme.porcelainLine, lineWidth: 0.7))
+                            )
                     }
-                } else {
-                    Text(activeHost == nil ? "待绑定" : "就绪")
-                        .font(.system(size: isCompactCover ? 16 : 20, weight: .semibold))
-                        .foregroundStyle(LapDuoTheme.porcelainInk)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("刷新电脑实况预览")
                 }
-                Text(postureTagText(isCompactCover: isCompactCover))
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(LapDuoTheme.emeraldDeep)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    if session.hasMeasuredLatency {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text("\(max(1, session.latencyMs))")
+                                .font(.system(size: isCompactCover ? 19 : 25, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(LapDuoTheme.porcelainInk)
+                            Text("ms")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(LapDuoTheme.porcelainSoft)
+                        }
+                    } else {
+                        Text(activeHost == nil ? "待绑定" : "就绪")
+                            .font(.system(size: isCompactCover ? 16 : 20, weight: .semibold))
+                            .foregroundStyle(LapDuoTheme.porcelainInk)
+                    }
+                    Text(postureTagText(isCompactCover: isCompactCover))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(LapDuoTheme.emeraldDeep)
+                }
             }
         }
     }

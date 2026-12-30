@@ -23,8 +23,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote
-        MARKETING_VERSION: "2.2.3"
-        CURRENT_PROJECT_VERSION: "13"
+        MARKETING_VERSION: "3.0.0"
+        CURRENT_PROJECT_VERSION: "14"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         DEVELOPMENT_TEAM: ""
@@ -55,6 +55,7 @@ targets:
         NSLocalNetworkUsageDescription: "在局域网或 Tailscale 内连接 Windows 被控端，传输低延迟远程桌面画面与触控板输入。"
         NSCameraUsageDescription: "扫描电脑端 LapDuo 被控端二维码，一键完成远程桌面连接配对。"
         NSMicrophoneUsageDescription: "支持使用系统语音听写将整句中文指令直接发往远程电脑输入框。"
+        NSPhotoLibraryUsageDescription: "选择相册图片隔空直传到远程电脑并自动写入 Windows 剪贴板。"
         UIApplicationSupportsIndirectInputEvents: true
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:

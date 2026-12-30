@@ -10,6 +10,7 @@ import SwiftUI
 struct PhotorealLaptopHeroView: View {
     let activeHost: HostPairingPayload?
     let cachedSnapshot: UIImage?
+    let livePulse: HostLivePulse?
     let isRemoteLocked: Bool
     let isWaking: Bool
     let flyInProgress: CGFloat
@@ -232,9 +233,11 @@ struct PhotorealLaptopHeroView: View {
                             .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 3)
                     }
 
-                    Text(isRemoteLocked ? "已远程锁定 · \(host.hostName)" : host.hostName)
-                        .font(.system(size: max(8.5, width * 0.032), weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.82))
+                    Text(isRemoteLocked
+                         ? "已远程锁定 · \(host.hostName)"
+                         : (livePulse?.activeApp.map { "\(host.hostName) · 正在运行 \($0)" } ?? host.hostName))
+                        .font(.system(size: max(8.5, width * 0.031), weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.86))
                         .lineLimit(1)
                         .padding(.top, 3)
 
@@ -242,17 +245,17 @@ struct PhotorealLaptopHeroView: View {
                         Circle()
                             .fill(isRemoteLocked ? LapDuoTheme.textSecondary : LapDuoTheme.emerald)
                             .frame(width: 5.5, height: 5.5)
-                        Text(isRemoteLocked ? "\(host.formattedDeviceCode) · 已锁屏" : "\(host.formattedDeviceCode) · 免密直连")
-                            .font(.system(size: max(7.5, width * 0.029), weight: .medium, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.94))
+                        Text(liveStatusPillText(for: host))
+                            .font(.system(size: max(7.2, width * 0.027), weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.95))
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3.5)
                     .background(
                         Capsule()
-                            .fill(Color.black.opacity(0.58))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7))
+                            .fill(Color.black.opacity(0.60))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
                     )
                     .padding(.top, max(6, height * 0.05))
 
@@ -308,6 +311,19 @@ struct PhotorealLaptopHeroView: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    private func liveStatusPillText(for host: HostPairingPayload) -> String {
+        if isRemoteLocked {
+            return "\(host.formattedDeviceCode) · 已锁屏"
+        }
+        if let pulse = livePulse, pulse.isOnline {
+            if let cpu = pulse.cpuPercent, let mem = pulse.memPercent {
+                return "实时在线 · CPU \(cpu)% · 内存 \(mem)%"
+            }
+            return "实时在线 · \(host.formattedDeviceCode)"
+        }
+        return "\(host.formattedDeviceCode) · 免密直连"
     }
 
     private func firstBootInsideScreen(width: CGFloat, height: CGFloat) -> some View {

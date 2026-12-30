@@ -292,6 +292,15 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
     public var titleQuery: String?
     public var monitorId: Int?
     public var clientTs: Int64?
+    public var enabled: Bool?
+    public var transferId: String?
+    public var fileName: String?
+    public var mimeType: String?
+    public var totalSize: Int?
+    public var chunkIndex: Int?
+    public var totalChunks: Int?
+    public var dataBase64: String?
+    public var autoClipboard: Bool?
 
     public init(type: String) {
         self.type = type
@@ -302,7 +311,7 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         deviceToken: String? = nil,
         issueTrustToken: Bool = true,
         deviceName: String,
-        capabilities: [String] = ["ldf2_tiles", "frame_ack"],
+        capabilities: [String] = ["ldf2_tiles", "frame_ack", "audio_lda1", "file_transfer"],
         fps: Int = 28,
         quality: Int = 68,
         mode: UpperStageMode = .desktop
@@ -420,11 +429,67 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         return env
     }
 
+    public static func getClipboard() -> LapDuoClientEnvelope {
+        LapDuoClientEnvelope(type: "get_clipboard")
+    }
+
+    public static func setAudioStream(enabled: Bool) -> LapDuoClientEnvelope {
+        var env = LapDuoClientEnvelope(type: "audio_config")
+        env.enabled = enabled
+        return env
+    }
+
+    public static func fileTransferChunk(
+        transferId: String,
+        fileName: String,
+        mimeType: String,
+        totalSize: Int,
+        chunkIndex: Int,
+        totalChunks: Int,
+        dataBase64: String,
+        autoClipboard: Bool = true
+    ) -> LapDuoClientEnvelope {
+        var env = LapDuoClientEnvelope(type: "file_transfer_chunk")
+        env.transferId = transferId
+        env.fileName = fileName
+        env.mimeType = mimeType
+        env.totalSize = totalSize
+        env.chunkIndex = chunkIndex
+        env.totalChunks = totalChunks
+        env.dataBase64 = dataBase64
+        env.autoClipboard = autoClipboard
+        return env
+    }
+
     public static func ping(clientTs: Int64) -> LapDuoClientEnvelope {
         var env = LapDuoClientEnvelope(type: "ping")
         env.clientTs = clientTs
         return env
     }
+}
+
+// MARK: - Quick App Launch / Focus Shortcut (`LapDuo 3.0` TouchBar App Dock)
+
+public struct QuickAppShortcut: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var sfSymbol: String
+    public var query: String
+    public var accentHex: String
+
+    public init(id: String = UUID().uuidString, title: String, sfSymbol: String, query: String, accentHex: String = "10C59B") {
+        self.id = id
+        self.title = title
+        self.sfSymbol = sfSymbol
+        self.query = query
+        self.accentHex = accentHex
+    }
+
+    public static let defaultShortcuts: [QuickAppShortcut] = [
+        QuickAppShortcut(id: "app-wechat", title: "微信", sfSymbol: "message.fill", query: "wechat", accentHex: "22C55E"),
+        QuickAppShortcut(id: "app-chrome", title: "浏览器", sfSymbol: "globe", query: "chrome", accentHex: "38BDF8"),
+        QuickAppShortcut(id: "app-antigravity", title: "Antigravity", sfSymbol: "sparkles", query: "antigravity", accentHex: "FF8A00")
+    ]
 }
 
 // MARK: - Host -> Client JSON Envelope
@@ -450,6 +515,14 @@ public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
     public let cursorNx: Double?
     public let cursorNy: Double?
     public let jpegBase64: String?
+    public let imageBase64: String?
+    public let transferId: String?
+    public let fileName: String?
+    public let savedPath: String?
+    public let audioReady: Bool?
+    public let cpuPercent: Int?
+    public let memPercent: Int?
+    public let activeApp: String?
 }
 
 // MARK: - Low-Latency Binary Desktop Frame (`LDF1` 20-byte Header + Raw JPEG)

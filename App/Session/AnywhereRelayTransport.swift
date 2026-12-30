@@ -35,15 +35,24 @@ actor AnywhereRelayTransport {
     // MARK: - Static 9-Digit ID Directory Resolver
 
     static func resolveDirectory(deviceID: String, timeoutSeconds: Double = 3.6) async -> AnywhereDirectoryRecord? {
+        await queryDirectoryCommand(commandType: "discover", deviceID: deviceID, timeoutSeconds: timeoutSeconds)
+    }
+
+    /// V3.0 Live Workstation Pulse: fetches encrypted live desktop thumbnail + CPU/MEM + active app name over 5G/Wi-Fi.
+    static func fetchLivePreview(deviceID: String, timeoutSeconds: Double = 3.4) async -> AnywhereDirectoryRecord? {
+        await queryDirectoryCommand(commandType: "live_preview", deviceID: deviceID, timeoutSeconds: timeoutSeconds)
+    }
+
+    private static func queryDirectoryCommand(commandType: String, deviceID: String, timeoutSeconds: Double) async -> AnywhereDirectoryRecord? {
         for brokerURL in AnywhereBrokerConfig.brokerURLs {
-            if let found = await resolveOnBroker(brokerURL: brokerURL, deviceID: deviceID, timeoutSeconds: timeoutSeconds) {
+            if let found = await resolveOnBroker(brokerURL: brokerURL, commandType: commandType, deviceID: deviceID, timeoutSeconds: timeoutSeconds) {
                 return found
             }
         }
         return nil
     }
 
-    private static func resolveOnBroker(brokerURL: URL, deviceID: String, timeoutSeconds: Double) async -> AnywhereDirectoryRecord? {
+    private static func resolveOnBroker(brokerURL: URL, commandType: String, deviceID: String, timeoutSeconds: Double) async -> AnywhereDirectoryRecord? {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutSeconds
         let session = URLSession(configuration: config)
@@ -73,10 +82,10 @@ actor AnywhereRelayTransport {
                             switch pkt {
                             case .connAck(let rc) where rc == 0:
                                 try await task.send(.data(MQTTWireCodec.encodeSubscribe(packetId: 1, topic: respTopic)))
-                                let ping = Data("{\"type\":\"discover\"}".utf8)
+                                let ping = Data("{\"type\":\"\(commandType)\"}".utf8)
                                 try await task.send(.data(MQTTWireCodec.encodePublish(topic: reqTopic, payload: ping, retain: false)))
                             case .subAck:
-                                let ping = Data("{\"type\":\"discover\"}".utf8)
+                                let ping = Data("{\"type\":\"\(commandType)\"}".utf8)
                                 try await task.send(.data(MQTTWireCodec.encodePublish(topic: reqTopic, payload: ping, retain: false)))
                             case .publish(let t, let payload, _) where t == respTopic:
                                 if let record = AnywhereDirectoryRecord.open(payload, deviceID: deviceID) {

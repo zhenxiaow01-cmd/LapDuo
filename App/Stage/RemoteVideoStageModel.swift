@@ -16,6 +16,10 @@ final class RemoteVideoStageModel: ObservableObject {
     @Published var activeHEVCURL: URL?
     @Published var isHEVCPlaying: Bool = false
     @Published var measuredFPS: Int = 0
+    // V3.0 Precision Optical Loupe high-frequency tracking (isolated inside UpperScreenStageView only)
+    @Published var loupeActive: Bool = false
+    @Published var loupeFingerPoint: CGPoint = .zero
+    @Published var loupeNormalizedPoint: CGPoint = CGPoint(x: 0.50, y: 0.50)
 }
 
 /// Thread-safe background LDF2 dirty-tile compositor running completely off the Main Thread.
