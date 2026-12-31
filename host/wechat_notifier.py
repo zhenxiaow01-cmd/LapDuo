@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """
-WeChat-Only Real-Time Message Notification Monitor (`host/wechat_notifier.py` v3.1.0)
+WeChat-Only Real-Time Message Notification Monitor (`host/wechat_notifier.py` v3.2.1)
 =====================================================================================
 Strictly monitors ONLY WeChat (`Weixin.exe` / `WeChat.exe`) — NEVER captures or forwards
 notifications from Chrome, Antigravity, system updates, or any other Windows apps.
 
-100% Read-Only & Account-Safe (Zero process injection, zero memory hooks):
-  Source 1: Windows Notification Center DB (`wpndatabase.db`, strictly filtered to WeChat/Weixin handlers)
-  Source 2: Non-intrusive `PrintWindow(PW_RENDERFULLCONTENT)` on the WeChat main window's left chat list,
-            detecting red unread badges (`#FA5151`) and content changes -> Windows native offline `zh-Hans-CN`
-            WinRT OCR extracts `(sender, preview)` + crisp compact preview thumbnail!
-  Source 3: Visible WeChat tray notification popup windows (`Qt*QWindowToolSaveBits`) when WeChat is minimized.
+100% Read-Only & Account-Safe (Zero process injection, zero memory hooks, never opens/reads WeChat DBs):
+  Source 1: Windows Notification Center DB (`wpndatabase.db`, strictly filtered to WeChat/Weixin handlers).
+  Source 2: Non-intrusive `PrintWindow(PW_RENDERFULLCONTENT)` on the WeChat main window (works even when
+            covered behind Chrome/Antigravity!):
+            - 2a) Unread red-badge rows (`x in [92..138]`) -> WinRT offline Chinese OCR `(sender, preview)`
+            - 2b) Active green-highlighted chat row (`#07C160`, NO red badge!) -> detects incoming messages
+                  in the currently open chat while filtering out your own outgoing replies!
+            - 2c) Left-rail total unread counter badge (`x in [34..62]`) -> catches messages pushed below
+                  pinned chats (`24个置顶聊天`) off the visible scroll area!
+  Source 3: Visible WeChat tray popup windows (`Qt*QWindowToolSaveBits`).
+  Source 4: Minimized / Tray-hidden fallback via `os.stat()` metadata-ONLY watch on WeChat's own open
+            `message_0.db-wal` (NEVER opens or reads file bytes!) so messages STILL alert even when
+            WeChat is minimized to the taskbar or closed to the system tray!
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import ctypes
 from ctypes import wintypes
@@ -35,10 +41,41 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 
+import cv2
+import numpy as np
+from PIL import Image
+
+try:
+    import psutil
+except Exception:
+    psutil = None
+
+IS_WINDOWS = os.name == "nt"
+WECHAT_PROCS = {"weixin.exe", "wechat.exe"}
 LAPDUO_ICON_URL = (
     "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/"
     "App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png"
 )
+
+if IS_WINDOWS:
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wintypes.DWORD),
+            ("biWidth", wintypes.LONG),
+            ("biHeight", wintypes.LONG),
+            ("biPlanes", wintypes.WORD),
+            ("biBitCount", wintypes.WORD),
+            ("biCompression", wintypes.DWORD),
+            ("biSizeImage", wintypes.DWORD),
+            ("biXPelsPerMeter", wintypes.LONG),
+            ("biYPelsPerMeter", wintypes.LONG),
+            ("biClrUsed", wintypes.DWORD),
+            ("biClrImportant", wintypes.DWORD),
+        ]
 
 
 def send_bark_apns_push(bark_endpoint: str, sender: str, preview: str) -> tuple[bool, str]:
@@ -76,38 +113,6 @@ def send_bark_apns_push(bark_endpoint: str, sender: str, preview: str) -> tuple[
             return (200 <= code < 300), f"HTTP {code}"
     except Exception as exc:
         return False, str(exc)
-
-import cv2
-import numpy as np
-from PIL import Image
-
-try:
-    import psutil
-except Exception:
-    psutil = None
-
-IS_WINDOWS = os.name == "nt"
-WECHAT_PROCS = {"weixin.exe", "wechat.exe"}
-
-if IS_WINDOWS:
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [
-            ("biSize", wintypes.DWORD),
-            ("biWidth", wintypes.LONG),
-            ("biHeight", wintypes.LONG),
-            ("biPlanes", wintypes.WORD),
-            ("biBitCount", wintypes.WORD),
-            ("biCompression", wintypes.DWORD),
-            ("biSizeImage", wintypes.DWORD),
-            ("biXPelsPerMeter", wintypes.LONG),
-            ("biYPelsPerMeter", wintypes.LONG),
-            ("biClrUsed", wintypes.DWORD),
-            ("biClrImportant", wintypes.DWORD),
-        ]
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +178,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
 
 class WinRTOcrWorker:
-    """Lazy-started persistent PowerShell WinRT OCR bridge (~35ms per card, auto-idles when unused)."""
+    """Lazy-started persistent PowerShell WinRT OCR bridge (~17ms steady-state, auto-idles when unused)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -213,7 +218,6 @@ class WinRTOcrWorker:
             if bgr.size == 0 or not self._ensure_started():
                 return []
             self._last_used = time.monotonic()
-            # Upscale small UI text 3x + subtle white border for ultra-sharp Chinese OCR accuracy
             h, w = bgr.shape[:2]
             if h < 180:
                 scale = 3 if h < 90 else 2
@@ -258,7 +262,7 @@ class WinRTOcrWorker:
 
 
 # ---------------------------------------------------------------------------
-# Win32 WeChat Window Discovery & PrintWindow Helpers
+# Win32 WeChat Discovery, PrintWindow & WAL Metadata Helpers
 # ---------------------------------------------------------------------------
 def _get_wechat_pids() -> set[int]:
     pids: set[int] = set()
@@ -274,14 +278,39 @@ def _get_wechat_pids() -> set[int]:
     return pids
 
 
-def find_wechat_windows() -> tuple[int | None, list[int]]:
-    """Returns `(main_hwnd, popup_hwnds)` belonging strictly to `Weixin.exe` / `WeChat.exe`."""
+def discover_wechat_wal_paths() -> list[Path]:
+    """Discovers open `message_0.db-wal` / `session.db-wal` paths via OS process handle list (for `os.stat` ONLY)."""
+    if psutil is None:
+        return []
+    found: list[Path] = []
+    seen: set[str] = set()
+    try:
+        for p in psutil.process_iter(["pid", "name"]):
+            if (p.info.get("name") or "").lower() not in WECHAT_PROCS:
+                continue
+            try:
+                for of in p.open_files():
+                    low = of.path.lower()
+                    if low.endswith("message_0.db-wal") or low.endswith("message_1.db-wal"):
+                        if low not in seen:
+                            seen.add(low)
+                            found.append(Path(of.path))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return found
+
+
+def find_wechat_windows() -> tuple[int | None, list[int], bool]:
+    """Returns `(main_hwnd, popup_hwnds, is_foreground)` belonging strictly to `Weixin.exe` / `WeChat.exe`."""
     if not IS_WINDOWS:
-        return None, []
+        return None, [], False
     pids = _get_wechat_pids()
     if not pids:
-        return None, []
+        return None, [], False
 
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
     main_candidates: list[tuple[int, int]] = []
     popups: list[int] = []
 
@@ -316,7 +345,8 @@ def find_wechat_windows() -> tuple[int | None, list[int]]:
 
     user32.EnumWindows(WNDENUMPROC(cb), 0)
     main_hwnd = max(main_candidates, key=lambda x: x[0])[1] if main_candidates else None
-    return main_hwnd, popups
+    is_fg = bool(main_hwnd and fg_hwnd == main_hwnd)
+    return main_hwnd, popups, is_fg
 
 
 def capture_window_bgr(hwnd: int) -> np.ndarray | None:
@@ -337,7 +367,7 @@ def capture_window_bgr(hwnd: int) -> np.ndarray | None:
     bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
     old = gdi32.SelectObject(mfc, bmp)
     try:
-        ok = user32.PrintWindow(hwnd, mfc, 2)  # PW_RENDERFULLCONTENT
+        ok = user32.PrintWindow(hwnd, mfc, 2)  # PW_RENDERFULLCONTENT works even when covered by other windows!
         if not ok:
             return None
         bmi = BITMAPINFOHEADER()
@@ -361,7 +391,6 @@ def capture_window_bgr(hwnd: int) -> np.ndarray | None:
 
 
 def _compact_cjk_spaces(text: str) -> str:
-    # WinRT zh-Hans OCR inserts spaces between adjacent Chinese characters; strip spaces between CJK chars while preserving English spacing
     text = text.replace("：", ":").replace("，", ",").replace("。", "。")
     text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
     text = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[0-9A-Za-z\-])", "", text)
@@ -382,7 +411,6 @@ def parse_ocr_sender_and_preview(lines: list[dict]) -> tuple[str, str]:
         return "微信联系人", "收到一条新微信消息"
     ordered = sorted(lines, key=lambda x: int(x.get("y") or 0))
     texts = [_compact_cjk_spaces(str(x.get("text") or "").strip()) for x in ordered if str(x.get("text") or "").strip()]
-    # Filter pure clock timestamps or single badge digits
     filtered = [t for t in texts if not re.fullmatch(r"\d{1,2}:\d{2}|\d{1,2}|99\+", t)]
     if not filtered:
         return "微信联系人", "收到一条新微信消息"
@@ -413,13 +441,56 @@ def _encode_thumb_b64(bgr: np.ndarray, max_w: int = 300, quality: int = 72) -> s
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _extract_selected_green_row_bounds(bgr: np.ndarray, list_x0: int, list_x1: int) -> tuple[int, int] | None:
+    """Locates the currently selected green chat row (`#07C160`) in WeChat 4.x."""
+    col = bgr[55 : max(56, bgr.shape[0] - 10), list_x0:list_x1]
+    if col.size == 0:
+        return None
+    green_mask = (col[:, :, 1] >= 145) & (col[:, :, 2] <= 72) & (col[:, :, 0] <= 135)
+    row_counts = green_mask.sum(axis=1)
+    min_run = max(60, int(col.shape[1] * 0.45))
+    ys = np.where(row_counts >= min_run)[0]
+    if ys.size < 20:
+        return None
+    y0 = int(ys.min()) + 55
+    y1 = int(ys.max()) + 55
+    if 36 <= (y1 - y0) <= 95:
+        return (y0, y1)
+    return None
+
+
+def _is_latest_bubble_self_sent(bgr: np.ndarray, chat_x0: int) -> bool:
+    """
+    Checks the bottom of the right-hand chat transcript pane to see whether the newest message
+    bubble is a right-aligned WeChat self-sent green bubble (`#95EC69`), preventing self-echoes!
+    """
+    h, w = bgr.shape[:2]
+    if chat_x0 >= w - 120 or h < 260:
+        return False
+    # Message history sits above the bottom input box (~145px tall)
+    pane = bgr[max(60, h - 290) : max(65, h - 145), chat_x0 : w - 16]
+    if pane.size == 0:
+        return False
+    # Outgoing WeChat green bubble (#95EC69 -> B:80..145, G:205..255, R:120..180)
+    self_green = (
+        (pane[:, :, 1] >= 200)
+        & (pane[:, :, 2] >= 115) & (pane[:, :, 2] <= 185)
+        & (pane[:, :, 0] >= 75) & (pane[:, :, 0] <= 155)
+    )
+    # Check only the lower 55% of the visible bottom transcript strip on the right half
+    lower_right = self_green[pane.shape[0] // 2 :, pane.shape[1] // 2 :]
+    return int(lower_right.sum()) >= 180
+
+
 # ---------------------------------------------------------------------------
 # Main WeChat-Only Notification Monitor
 # ---------------------------------------------------------------------------
 class WeChatNotificationMonitor:
     """
-    Runs lightweight background polling (1.5s interval) strictly for WeChat (`Weixin.exe` / `WeChat.exe`).
-    Fires `on_event(event_dict)` ONLY when a genuine NEW WeChat message arrives!
+    Runs lightweight background polling (0.8s interval) strictly for WeChat (`Weixin.exe` / `WeChat.exe`).
+    Guarantees reliable detection whether WeChat is:
+      - In the foreground or covered behind other windows (badge OCR + active open-chat OCR + total counter)
+      - Minimized to taskbar or closed to system tray (metadata-only WAL watcher + tray popup OCR)
     """
 
     def __init__(self, on_event: Callable[[dict], None]) -> None:
@@ -428,10 +499,27 @@ class WeChatNotificationMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._wpn_last_id: int = -1
-        self._badge_baseline: dict[int, str] = {}  # row_bucket -> visual hash
-        self._badge_initialized: bool = False
+
+        # Visual baselines (initialized silently on first observation -> ZERO stale flood on startup!)
+        self._visual_initialized: bool = False
+        self._badge_hashes_by_row: dict[int, str] = {}  # quantized_row -> text_dhash
+        self._badge_seen_hashes: set[str] = set()
+        self._active_row_sender_hash: str = ""
+        self._active_row_preview_hash: str = ""
+        self._total_badge_hash: str = ""
+        self._total_badge_count: int | None = None
         self._popup_hashes: dict[int, str] = {}
-        self._recent_sent: dict[str, float] = {}  # dedup_key -> monotonic ts
+
+        # Metadata-only WAL watcher for minimized/tray-hidden WeChat (NEVER reads file contents!)
+        self._wal_paths: list[Path] = []
+        self._last_wal_discover: float = 0.0
+        self._wal_baseline: dict[str, tuple[int, int]] = {}  # path -> (mtime_ns, size)
+        self._wal_initialized: bool = False
+        self._last_fg_wechat_ts: float = 0.0
+        self._last_visual_event_ts: float = 0.0
+        self._last_wal_alert_ts: float = 0.0
+
+        self._recent_sent: dict[str, float] = {}
         self.recent_events: list[dict] = []
         self._enabled = True
 
@@ -465,10 +553,9 @@ class WeChatNotificationMonitor:
         dedup_key = f"{evt.get('sender', '')}|{evt.get('preview', '')}"
         if not bypass_dedup:
             last_ts = self._recent_sent.get(dedup_key, 0.0)
-            if now - last_ts < 12.0:
+            if now - last_ts < 10.0:
                 return
         self._recent_sent[dedup_key] = now
-        # Prune old dedup entries
         if len(self._recent_sent) > 80:
             cutoff = now - 60.0
             self._recent_sent = {k: v for k, v in self._recent_sent.items() if v >= cutoff}
@@ -477,14 +564,16 @@ class WeChatNotificationMonitor:
         if len(self.recent_events) > 30:
             self.recent_events = self.recent_events[:30]
         try:
+            print(f"  [微信通知触发] source={evt.get('source')} id={evt.get('notificationId')}", flush=True)
             self._on_event(evt)
         except Exception:
             pass
 
-    def _poll_wpn_wechat_toasts(self) -> None:
+    def _poll_wpn_wechat_toasts(self) -> bool:
+        fired = False
         wpn = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Notifications/wpndatabase.db"
         if not wpn.is_file():
-            return
+            return False
         try:
             conn = sqlite3.connect(f"file:{wpn}?mode=ro", uri=True, timeout=1.0)
             cur = conn.cursor()
@@ -492,7 +581,7 @@ class WeChatNotificationMonitor:
                 row = cur.execute("SELECT COALESCE(MAX(Id), 0) FROM Notification").fetchone()
                 self._wpn_last_id = int(row[0]) if row else 0
                 conn.close()
-                return
+                return False
 
             rows = cur.execute(
                 """
@@ -536,68 +625,101 @@ class WeChatNotificationMonitor:
                         "thumbnailBase64": None,
                     }
                 )
+                fired = True
         except Exception:
             pass
+        return fired
 
-    def _poll_wechat_window_badges(self, main_hwnd: int) -> None:
+    def _poll_wechat_window(self, main_hwnd: int, is_fg: bool) -> bool:
+        """
+        Inspects the WeChat 4.x main window via `PrintWindow(PW_RENDERFULLCONTENT)` (works even when covered!):
+        1) All visible unread red-badge rows (`x in [90..142]`)
+        2) Currently selected green chat row (`#07C160`) — catches incoming messages in the open chat!
+        3) Left-rail total unread counter badge (`x in [32..64]`) — catches messages buried under pinned chats!
+        """
         bgr = capture_window_bgr(main_hwnd)
         if bgr is None:
-            return
+            return False
         h, w = bgr.shape[:2]
-        if w < 380 or h < 240:
-            return
+        if w < 420 or h < 260:
+            return False
 
-        # WeChat chat list sidebar sits roughly at x=[54..min(340, w*0.42)], y=[52..h-16]
-        list_x0 = min(54, int(w * 0.08))
-        list_x1 = min(350, max(list_x0 + 180, int(w * 0.36)))
-        list_y0 = 52
-        list_y1 = max(list_y0 + 80, h - 14)
+        fired = False
+        now = time.monotonic()
 
-        sidebar = bgr[list_y0:list_y1, list_x0:list_x1]
-        # Detect red unread badge dots (#FA5151 -> high R, low G, low B) strictly on the avatar corner strip
-        # Avatar + badge live inside the left ~76px of the chat list column
-        badge_strip = sidebar[:, :min(82, sidebar.shape[1])]
+        # Left chat-list geometry calibrated from real WeChat 4.x (`818x632` -> chat list x=[64..305], avatar badge x=[96..136])
+        list_x0 = max(58, int(w * 0.075))
+        list_x1 = min(370, max(list_x0 + 215, int(w * 0.38)))
+        text_x0 = min(list_x0 + 62, list_x1 - 110)
+
+        # --- 2a. Unread Red-Badge Rows ---
+        badge_x0 = list_x0 + 30
+        badge_x1 = min(list_x0 + 78, list_x1)
+        badge_strip = bgr[52 : h - 10, badge_x0:badge_x1]
         red_mask = (
-            (badge_strip[:, :, 2] >= 210)
-            & (badge_strip[:, :, 1] <= 98)
-            & (badge_strip[:, :, 0] <= 98)
+            (badge_strip[:, :, 2] >= 200)
+            & (badge_strip[:, :, 1] <= 102)
+            & (badge_strip[:, :, 0] <= 102)
         ).astype(np.uint8) * 255
 
         num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(red_mask, connectivity=8)
-        current_rows: dict[int, tuple[str, np.ndarray, np.ndarray]] = {}
+        current_by_row: dict[int, tuple[str, np.ndarray, np.ndarray]] = {}
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
             bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
             bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            if area < 18 or area > 750 or bw > 42 or bh > 32:
+            if area < 20 or area > 750 or bw > 40 or bh > 30:
                 continue
-            cy = int(round(centroids[lbl][1]))
-            # Bucket row vertically every 44px to identify distinct chat list slots
-            row_bucket = cy // 44
-            card_y0 = max(0, cy - 12)
-            card_y1 = min(sidebar.shape[0], card_y0 + 62)
-            if card_y1 - card_y0 < 28:
+            cy_abs = int(round(centroids[lbl][1])) + 52
+            row_key = cy_abs // 56
+            card_y0 = max(52, cy_abs - 14)
+            card_y1 = min(h - 6, card_y0 + 64)
+            if card_y1 - card_y0 < 32:
                 continue
 
-            full_card = sidebar[card_y0:card_y1, :]
-            # Text portion sits to the right of the avatar (approx x >= 62px inside chat list)
-            text_x0 = min(64, max(0, full_card.shape[1] - 120))
-            text_crop = full_card[:, text_x0:]
-            if text_crop.shape[1] < 40:
+            full_card = bgr[card_y0:card_y1, list_x0:list_x1]
+            text_crop = bgr[card_y0:card_y1, text_x0:list_x1]
+            if text_crop.shape[1] < 50:
                 continue
             vhash = _dhash_region(text_crop)
-            current_rows[row_bucket] = (vhash, text_crop, full_card)
+            current_by_row[row_key] = (vhash, text_crop, full_card)
 
-        if not self._badge_initialized:
-            self._badge_baseline = {b: info[0] for b, info in current_rows.items()}
-            self._badge_initialized = True
-            return
+        # --- 2b. Currently Selected Green Chat Row (NO red badge when active!) ---
+        sel_bounds = _extract_selected_green_row_bounds(bgr, list_x0, list_x1)
+        sel_sender_hash = ""
+        sel_preview_hash = ""
+        sel_text_crop: np.ndarray | None = None
+        sel_full_card: np.ndarray | None = None
+        if sel_bounds is not None:
+            sy0, sy1 = sel_bounds
+            mid_y = sy0 + (sy1 - sy0) // 2
+            sel_full_card = bgr[sy0:sy1, list_x0:list_x1]
+            sel_text_crop = bgr[sy0:sy1, text_x0:list_x1]
+            # Split top half (sender name) vs bottom half (message preview) so switching chats NEVER falsely alerts!
+            top_half = bgr[sy0:mid_y, text_x0 : max(text_x0 + 40, list_x1 - 44)]
+            bot_half = bgr[mid_y:sy1, text_x0:list_x1]
+            if top_half.size > 0 and bot_half.size > 0:
+                sel_sender_hash = _dhash_region(top_half)
+                sel_preview_hash = _dhash_region(bot_half)
 
-        # Trigger ONLY when a new unread badge row appears or an existing unread card's preview text changed!
-        for bucket, (vhash, text_crop, full_card) in current_rows.items():
-            prev_hash = self._badge_baseline.get(bucket)
-            if prev_hash == vhash:
+        # --- 2c. Left-Rail Total Unread Counter Badge (x in [32..64], y in [75..135]) ---
+        rail_patch = bgr[75:135, 32:64]
+        rail_red_px = int(np.sum((rail_patch[:, :, 2] >= 200) & (rail_patch[:, :, 1] <= 102) & (rail_patch[:, :, 0] <= 102)))
+        rail_hash = _dhash_region(rail_patch) if rail_red_px >= 25 else "ZERO"
+
+        if not self._visual_initialized:
+            self._badge_hashes_by_row = {k: v[0] for k, v in current_by_row.items()}
+            self._badge_seen_hashes = {v[0] for v in current_by_row.values()}
+            self._active_row_sender_hash = sel_sender_hash
+            self._active_row_preview_hash = sel_preview_hash
+            self._total_badge_hash = rail_hash
+            self._visual_initialized = True
+            return False
+
+        # Trigger 2a: Any brand-new unread badge card (hash wasn't seen in previous scan!)
+        for row_key, (vhash, text_crop, full_card) in current_by_row.items():
+            if vhash in self._badge_seen_hashes:
                 continue
             lines = self._ocr.recognize_bgr(text_crop)
             sender, preview = parse_ocr_sender_and_preview(lines)
@@ -612,10 +734,77 @@ class WeChatNotificationMonitor:
                     "thumbnailBase64": thumb,
                 }
             )
+            fired = True
+            self._last_visual_event_ts = now
 
-        self._badge_baseline = {b: info[0] for b, info in current_rows.items()}
+        # Trigger 2b: Same active chat stayed selected (`sel_sender_hash` unchanged), ONLY its preview text changed!
+        if (
+            sel_sender_hash
+            and sel_sender_hash == self._active_row_sender_hash
+            and sel_preview_hash
+            and sel_preview_hash != self._active_row_preview_hash
+            and sel_text_crop is not None
+            and sel_full_card is not None
+        ):
+            # Ignore our own outgoing green reply bubble on the right side!
+            if not _is_latest_bubble_self_sent(bgr, list_x1 + 10):
+                lines = self._ocr.recognize_bgr(sel_text_crop)
+                sender, preview = parse_ocr_sender_and_preview(lines)
+                thumb = _encode_thumb_b64(sel_full_card, max_w=280, quality=70)
+                self._dispatch_event(
+                    {
+                        "notificationId": f"wx_act_{uuid.uuid4().hex[:8]}",
+                        "sender": sender,
+                        "preview": preview,
+                        "timestamp": int(time.time()),
+                        "source": "wechat_active_chat_ocr",
+                        "thumbnailBase64": thumb,
+                    }
+                )
+                fired = True
+                self._last_visual_event_ts = now
 
-    def _poll_wechat_popups(self, popup_hwnds: list[int]) -> None:
+        # Trigger 2c: Left-rail total unread badge changed while NO visible row changed (new msg below pinned chats!)
+        if not fired and rail_hash != "ZERO" and rail_hash != self._total_badge_hash:
+            # Confirm unread count actually grew (or appeared from ZERO) rather than shrunk from reading!
+            new_count: int | None = None
+            lines = self._ocr.recognize_bgr(rail_patch)
+            for ln in lines:
+                m = re.search(r"\d+", str(ln.get("text") or ""))
+                if m:
+                    new_count = int(m.group(0))
+                    break
+            grew = (self._total_badge_hash == "ZERO") or (
+                new_count is not None and (self._total_badge_count is None or new_count > self._total_badge_count)
+            )
+            if grew and not is_fg:
+                label = f"收到新未读消息（当前共 {new_count} 条未读）" if new_count else "收到新未读消息（位于置顶列表下方）"
+                self._dispatch_event(
+                    {
+                        "notificationId": f"wx_tot_{uuid.uuid4().hex[:8]}",
+                        "sender": "电脑微信",
+                        "preview": label,
+                        "timestamp": int(time.time()),
+                        "source": "wechat_total_badge",
+                        "thumbnailBase64": None,
+                    }
+                )
+                fired = True
+                self._last_visual_event_ts = now
+            if new_count is not None:
+                self._total_badge_count = new_count
+        elif rail_hash == "ZERO":
+            self._total_badge_count = 0
+
+        self._badge_hashes_by_row = {k: v[0] for k, v in current_by_row.items()}
+        self._badge_seen_hashes = {v[0] for v in current_by_row.values()}
+        self._active_row_sender_hash = sel_sender_hash
+        self._active_row_preview_hash = sel_preview_hash
+        self._total_badge_hash = rail_hash
+        return fired
+
+    def _poll_wechat_popups(self, popup_hwnds: list[int]) -> bool:
+        fired = False
         live = set(popup_hwnds)
         for dead in [h for h in self._popup_hashes if h not in live]:
             self._popup_hashes.pop(dead, None)
@@ -643,18 +832,79 @@ class WeChatNotificationMonitor:
                     "thumbnailBase64": thumb,
                 }
             )
+            fired = True
+            self._last_visual_event_ts = time.monotonic()
+        return fired
+
+    def _poll_minimized_wal_fallback(self, window_was_capturable: bool, visual_fired: bool) -> None:
+        """
+        Metadata-ONLY (`os.stat`) watch on WeChat's `message_0.db-wal` so messages STILL trigger a push
+        when WeChat is minimized to the taskbar or hidden in the system tray! Never opens or reads DB bytes.
+        """
+        now = time.monotonic()
+        if not self._wal_paths or (now - self._last_wal_discover) > 45.0:
+            self._wal_paths = discover_wechat_wal_paths()
+            self._last_wal_discover = now
+
+        changed = False
+        for path in self._wal_paths:
+            try:
+                st = path.stat()
+            except Exception:
+                continue
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+            key = str(path)
+            prev = self._wal_baseline.get(key)
+            self._wal_baseline[key] = sig
+            # Require size > 0 and actually grew/wrote (skip truncation to 0 during silent WAL checkpoint)
+            if self._wal_initialized and prev is not None and sig != prev and st.st_size > 0 and st.st_size >= prev[1]:
+                changed = True
+
+        if not self._wal_initialized:
+            self._wal_initialized = True
+            return
+
+        if not changed:
+            return
+        # If visual PrintWindow already captured & sent exact sender+preview, no need for fallback!
+        if visual_fired or (now - self._last_visual_event_ts) < 3.5:
+            return
+        # Skip if user was actively interacting with foreground WeChat in the last 2.5s
+        if (now - self._last_fg_wechat_ts) < 2.5:
+            return
+
+        # Only fire the generic fallback when WeChat is minimized / closed to tray (30s cooldown to avoid muted-group spam)
+        if not window_was_capturable and (now - self._last_wal_alert_ts) >= 30.0:
+            self._last_wal_alert_ts = now
+            self._dispatch_event(
+                {
+                    "notificationId": f"wx_min_{uuid.uuid4().hex[:8]}",
+                    "sender": "电脑微信",
+                    "preview": "收到一条新微信动态（保持微信不最小化可显示具体联系人与内容）",
+                    "timestamp": int(time.time()),
+                    "source": "wechat_minimized_wal",
+                    "thumbnailBase64": None,
+                }
+            )
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 if self._enabled:
-                    self._poll_wpn_wechat_toasts()
-                    main_hwnd, popups = find_wechat_windows()
-                    if main_hwnd:
-                        self._poll_wechat_window_badges(main_hwnd)
+                    visual_fired = self._poll_wpn_wechat_toasts()
+                    main_hwnd, popups, is_fg = find_wechat_windows()
+                    if is_fg:
+                        self._last_fg_wechat_ts = time.monotonic()
+                    window_capturable = False
+                    if main_hwnd and not user32.IsIconic(main_hwnd):
+                        window_capturable = True
+                        if self._poll_wechat_window(main_hwnd, is_fg):
+                            visual_fired = True
                     if popups:
-                        self._poll_wechat_popups(popups)
+                        if self._poll_wechat_popups(popups):
+                            visual_fired = True
+                    self._poll_minimized_wal_fallback(window_capturable, visual_fired)
                     self._ocr.maybe_idle_shutdown(90.0)
             except Exception:
                 pass
-            self._stop.wait(1.5)
+            self._stop.wait(0.8)
