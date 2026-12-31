@@ -406,5 +406,10 @@ final class LapDuoCoreTests: XCTestCase {
 
         XCTAssertFalse(QuickPhraseItem.defaultPhrases.isEmpty)
         XCTAssertEqual(CustomHotkeyItem.defaultHotkeys.first?.shortcutLabel, "Win+Shift+S")
+
+        let bark = LapDuoClientEnvelope.setBarkConfig(url: "https://api.day.app/TestKey", testPush: true)
+        XCTAssertEqual(bark.type, "bark_config")
+        XCTAssertEqual(bark.barkUrl, "https://api.day.app/TestKey")
+        XCTAssertEqual(bark.testPush, true)
     }
 }

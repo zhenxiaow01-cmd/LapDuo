@@ -45,7 +45,7 @@ from qr_svg import render_qr_svg
 from screen_capture import AdaptiveFlowController, LDF2TileEncoder, encode_ldf1_frame
 from tailremote_sidecar import ensure_started_and_get_endpoints, redact_url_secret
 from udp_p2p import UDPP2PEndpoint
-from wechat_notifier import WeChatNotificationMonitor
+from wechat_notifier import WeChatNotificationMonitor, send_bark_apns_push
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -619,11 +619,23 @@ class LapDuoHostServer:
 
     async def _broadcast_wechat_notification(self, evt: dict) -> None:
         msg = {"type": "wechat_notification", **evt}
+        # 1. Push to all active remote-control sessions (WS / UDP P2P / Relay)
         for sub_id, send_fn in list(self._wx_subscribers.items()):
             try:
                 await send_fn(msg)
             except Exception:
                 self._wx_subscribers.pop(sub_id, None)
+        # 2. Push via Apple APNs (Bark) for 24/7 lock-screen / killed-app notifications!
+        if self.settings.bark_push_url:
+            loop = asyncio.get_running_loop()
+            loop.run_in_executor(
+                None,
+                send_bark_apns_push,
+                self.settings.bark_push_url,
+                str(evt.get("sender") or "微信联系人"),
+                str(evt.get("preview") or "收到新微信消息"),
+            )
+        # 3. Also publish to encrypted MQTT topic for in-app Home Hub listeners
         if self.bridge:
             try:
                 await self.bridge.publish_wechat_notification(evt)
@@ -735,6 +747,35 @@ class LapDuoHostServer:
                     "screenHeight": sh,
                 }
             )
+        elif mtype == "bark_config":
+            raw_url = str(msg.get("barkUrl") or "")
+            saved = self.settings.update_bark_url(raw_url)
+            if saved and bool(msg.get("testPush")):
+                loop = asyncio.get_running_loop()
+                ok, detail = await loop.run_in_executor(
+                    None,
+                    send_bark_apns_push,
+                    saved,
+                    "折本微信锁屏通知",
+                    "绑定成功！电脑微信收到新消息将秒推到 iPhone 锁屏，点通知直达微信。",
+                )
+                await send_json_fn(
+                    {
+                        "type": "bark_result",
+                        "ok": ok,
+                        "barkConfigured": True,
+                        "message": "锁屏测试通知已发送，请看手机顶部/锁屏" if ok else f"Bark 推送失败: {detail}",
+                    }
+                )
+            else:
+                await send_json_fn(
+                    {
+                        "type": "bark_result",
+                        "ok": True,
+                        "barkConfigured": bool(saved),
+                        "message": "已绑定 Bark 锁屏通知" if saved else "已清除 Bark 锁屏通知",
+                    }
+                )
         elif mtype == "ping":
             await send_json_fn({"type": "pong", "clientTs": msg.get("clientTs")})
 
@@ -757,6 +798,42 @@ class LapDuoHostServer:
             rec = await loop.run_in_executor(None, self.build_directory_record, True)
             sealed = seal_directory_record(rec, self.device_id)
             await send_reply_bytes(sealed)
+            return
+
+        if mtype == "set_bark_remote":
+            # Allow Home Hub to sync Bark URL even before opening a full remote desktop session (auth checked!)
+            pw = str(msg.get("pin") or "").strip()
+            tok = str(msg.get("deviceToken") or "").strip()
+            if not self.settings.verify_credentials(pw, tok):
+                await send_json_reply({"type": "bark_result", "ok": False, "message": "鉴权未通过"})
+                return
+            saved = self.settings.update_bark_url(str(msg.get("barkUrl") or ""))
+            if saved and bool(msg.get("testPush")):
+                loop = asyncio.get_running_loop()
+                ok, detail = await loop.run_in_executor(
+                    None,
+                    send_bark_apns_push,
+                    saved,
+                    "折本微信锁屏通知",
+                    "绑定成功！电脑微信来新消息会秒推到 iPhone 锁屏，点通知直接打开折本切到微信。",
+                )
+                await send_json_reply(
+                    {
+                        "type": "bark_result",
+                        "ok": ok,
+                        "barkConfigured": True,
+                        "message": "锁屏测试通知已发送" if ok else f"Bark 推送失败: {detail}",
+                    }
+                )
+            else:
+                await send_json_reply(
+                    {
+                        "type": "bark_result",
+                        "ok": True,
+                        "barkConfigured": bool(saved),
+                        "message": "已同步 Bark 配置" if saved else "已关闭 Bark 锁屏推送",
+                    }
+                )
             return
 
         if mtype == "p2p_offer":
@@ -1218,6 +1295,10 @@ class LapDuoHostServer:
           <input name="password" placeholder="设置新的长期密码（留空保存 = 免密码直连）" value="{self.settings.access_password}"/>
           <button type="submit">保存设置</button>
         </form>
+        <form method="POST" action="/api/bark" style="margin-top:10px;">
+          <input name="barkUrl" placeholder="粘贴 Bark 推送链接（如 https://api.day.app/你的Key）实现锁屏秒推微信" value="{'已配置 Bark（重新粘贴可替换，留空清除）' if self.settings.bark_push_url else ''}"/>
+          <button type="submit">绑定并测试</button>
+        </form>
       </div>
     </div>
   </div>
@@ -1261,6 +1342,64 @@ class LapDuoHostServer:
             writer.close()
             return
 
+        if method == "POST" and path.startswith("/api/bark"):
+            clen = int(headers.get("content-length", "0"))
+            raw_body = (await reader.readexactly(clen)).decode("utf-8", errors="replace") if clen > 0 else ""
+            is_json = "application/json" in headers.get("content-type", "").lower()
+            if is_json:
+                try:
+                    j = json.loads(raw_body)
+                except Exception:
+                    j = {}
+                raw_url = str(j.get("barkUrl") or "")
+                want_test = bool(j.get("testPush", True))
+                saved = self.settings.update_bark_url(raw_url)
+                ok = True
+                detail = "ok"
+                if saved and want_test:
+                    loop = asyncio.get_running_loop()
+                    ok, detail = await loop.run_in_executor(
+                        None,
+                        send_bark_apns_push,
+                        saved,
+                        "折本微信锁屏通知",
+                        "绑定成功！电脑微信来新消息会秒推到 iPhone 锁屏，点通知直接打开折本切到微信。",
+                    )
+                body = json.dumps(
+                    {
+                        "ok": ok,
+                        "barkConfigured": bool(saved),
+                        "message": ("测试锁屏通知已发送" if ok else f"推送失败: {detail}") if saved else "已清除 Bark 配置",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                resp = (
+                    f"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
+                    "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+                ).encode("ascii") + body
+                writer.write(resp)
+                await writer.drain()
+                writer.close()
+                return
+            parsed = parse_qs(raw_body)
+            raw_url = parsed.get("barkUrl", [""])[0]
+            if not raw_url.startswith("已配置"):
+                saved = self.settings.update_bark_url(raw_url)
+                if saved:
+                    loop = asyncio.get_running_loop()
+                    loop.run_in_executor(
+                        None,
+                        send_bark_apns_push,
+                        saved,
+                        "折本微信锁屏通知",
+                        "绑定成功！电脑微信来新消息会秒推到 iPhone 锁屏，点通知直接打开折本切到微信。",
+                    )
+            resp = b"HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            writer.write(resp)
+            await writer.drain()
+            writer.close()
+            return
+
         if path.startswith("/api/preview"):
             loop = asyncio.get_running_loop()
             jpg = await loop.run_in_executor(None, capture_preview_jpeg_sync, 640, 72)
@@ -1291,7 +1430,8 @@ class LapDuoHostServer:
             body = json.dumps(
                 {
                     "ok": True,
-                    "hostVersion": "3.1.0",
+                    "hostVersion": "3.2.0",
+                    "barkConfigured": bool(self.settings.bark_push_url),
                     "hostName": self.host_name,
                     "deviceId": self.device_id,
                     "formattedId": self.formatted_id,
@@ -1622,7 +1762,7 @@ async def async_main(args: argparse.Namespace) -> None:
 
     pw_info = srv.settings.access_password if srv.settings.access_password else "免密码（凭 9 位识别码或已绑定设备直连）"
     print("=" * 64, flush=True)
-    print(f"  折本 LapDuo Windows 被控端 v3.1.0 已启动 ({srv.host_name})", flush=True)
+    print(f"  折本 LapDuo Windows 被控端 v3.2.0 已启动 ({srv.host_name})", flush=True)
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)

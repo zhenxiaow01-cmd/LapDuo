@@ -301,6 +301,8 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
     public var totalChunks: Int?
     public var dataBase64: String?
     public var autoClipboard: Bool?
+    public var barkUrl: String?
+    public var testPush: Bool?
 
     public init(type: String) {
         self.type = type
@@ -447,6 +449,13 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
 
     public static func captureHDScreenshot() -> LapDuoClientEnvelope {
         LapDuoClientEnvelope(type: "capture_hd_screenshot")
+    }
+
+    public static func setBarkConfig(url: String, testPush: Bool = false) -> LapDuoClientEnvelope {
+        var env = LapDuoClientEnvelope(type: "bark_config")
+        env.barkUrl = url
+        env.testPush = testPush
+        return env
     }
 
     public static func fileTransferChunk(
@@ -660,6 +669,7 @@ public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
     public let timestamp: Int64?
     public let source: String?
     public let thumbnailBase64: String?
+    public let barkConfigured: Bool?
 }
 
 // MARK: - Low-Latency Binary Desktop Frame (`LDF1` 20-byte Header + Raw JPEG)

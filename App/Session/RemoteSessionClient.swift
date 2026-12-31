@@ -99,6 +99,9 @@ final class RemoteSessionClient: ObservableObject {
     // V3.1 HD Screenshot to iPhone Photos & WeChat-Only Notifications
     @Published var isCapturingScreenshot: Bool = false
     @Published var lastSavedScreenshotImage: UIImage?
+    // V3.2 Bark Apple APNs Lock-Screen Push Sync State
+    @Published var isSyncingBark: Bool = false
+    @Published var barkSyncMessage: String?
     var wechatNotificationsEnabled: Bool = true
     private var screenshotPreviewDismissTask: Task<Void, Never>?
 
@@ -740,6 +743,71 @@ final class RemoteSessionClient: ObservableObject {
         wechatNotificationsEnabled = enabled
         if state.isActive && !isSandboxMode {
             send(.setWeChatNotify(enabled: enabled))
+        }
+    }
+
+    /// Syncs the user's Bark Apple APNs push link to the Windows Host (over active session, LAN HTTP, or 5G MQTT).
+    func syncBarkConfig(barkUrl: String, for host: HostPairingPayload?, testPush: Bool = true) {
+        isSyncingBark = true
+        barkSyncMessage = testPush ? "正在同步给电脑并发送锁屏测试通知..." : "正在同步配置给电脑..."
+
+        if state.isActive && !isSandboxMode {
+            send(.setBarkConfig(url: barkUrl, testPush: testPush))
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if self?.isSyncingBark == true {
+                    self?.isSyncingBark = false
+                }
+            }
+            return
+        }
+
+        guard let target = host ?? activePayload else {
+            isSyncingBark = false
+            barkSyncMessage = "请先在主页绑定你的电脑（9 位识别码）"
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingBark = false }
+
+            // 1. Try fast LAN HTTP `/api/bark`
+            if !target.host.isEmpty, let url = URL(string: "http://\(target.host):\(target.port)/api/bark") {
+                struct BarkReq: Encodable {
+                    let barkUrl: String
+                    let testPush: Bool
+                }
+                struct BarkResp: Decodable {
+                    let ok: Bool?
+                    let message: String?
+                }
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.timeoutInterval = 3.5
+                req.httpBody = try? JSONEncoder().encode(BarkReq(barkUrl: barkUrl, testPush: testPush))
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let parsed = try? JSONDecoder().decode(BarkResp.self, from: data) {
+                    self.barkSyncMessage = parsed.message ?? (parsed.ok == true ? "已同步并发送测试锁屏通知" : "同步失败")
+                    return
+                }
+            }
+
+            // 2. Fallback to 5G Encrypted MQTT remote sync
+            if target.hasNineDigitID {
+                let res = await AnywhereRelayTransport.syncBarkConfigOverMQTT(
+                    deviceID: target.deviceCode,
+                    pin: target.pin,
+                    deviceToken: target.trustedDeviceToken,
+                    barkUrl: barkUrl,
+                    testPush: testPush
+                )
+                self.barkSyncMessage = res.message
+            } else {
+                self.barkSyncMessage = "未连上电脑，请确认电脑端 LapDuo 在线"
+            }
         }
     }
 
@@ -1595,6 +1663,13 @@ final class RemoteSessionClient: ObservableObject {
                 thumbnailBase64: env.thumbnailBase64
             )
             WeChatNotificationManager.shared.receiveWeChatEvent(evt, enabled: wechatNotificationsEnabled)
+
+        case "bark_result":
+            isSyncingBark = false
+            if let msg = env.message {
+                barkSyncMessage = msg
+                showToast(msg)
+            }
 
         case "pong":
             lastPongArrivedAt = CACurrentMediaTime()

@@ -43,6 +43,86 @@ actor AnywhereRelayTransport {
         await queryDirectoryCommand(commandType: "live_preview", deviceID: deviceID, timeoutSeconds: timeoutSeconds)
     }
 
+    /// V3.2 Bark APNs Remote Sync: pushes the user's Bark URL to the Windows Host over 5G MQTT even from Home Hub.
+    static func syncBarkConfigOverMQTT(
+        deviceID: String,
+        pin: String,
+        deviceToken: String?,
+        barkUrl: String,
+        testPush: Bool,
+        timeoutSeconds: Double = 6.0
+    ) async -> (ok: Bool, message: String) {
+        struct BarkSyncReq: Encodable {
+            let type = "set_bark_remote"
+            let pin: String
+            let deviceToken: String?
+            let barkUrl: String
+            let testPush: Bool
+        }
+        struct BarkSyncResp: Decodable {
+            let ok: Bool?
+            let message: String?
+        }
+        guard let reqPayload = try? JSONEncoder().encode(BarkSyncReq(pin: pin, deviceToken: deviceToken, barkUrl: barkUrl, testPush: testPush)) else {
+            return (false, "编码失败")
+        }
+        for brokerURL in AnywhereBrokerConfig.brokerURLs {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = timeoutSeconds
+            let session = URLSession(configuration: cfg)
+            let task = session.webSocketTask(with: brokerURL, protocols: ["mqtt"])
+            task.resume()
+            defer {
+                task.cancel(with: .normalClosure, reason: nil)
+                session.invalidateAndCancel()
+            }
+            let sid = String(format: "bk%06x", UInt32.random(in: 1...0x00FFFFFF))
+            let reqTopic = DeviceIDHelper.clientToHostTopic(forDeviceID: deviceID, sessionID: sid)
+            let respTopic = DeviceIDHelper.hostToClientTopic(forDeviceID: deviceID, sessionID: sid)
+            do {
+                try await task.send(.data(MQTTWireCodec.encodeConnect(clientId: "ld_\(sid)", keepAliveSeconds: 20)))
+                let result: (Bool, String)? = try await withThrowingTaskGroup(of: (Bool, String)?.self) { group in
+                    group.addTask {
+                        var sent = false
+                        while !Task.isCancelled {
+                            let msg = try await task.receive()
+                            guard case .data(let bin) = msg else { continue }
+                            for pkt in MQTTWireCodec.decodePackets(from: bin) {
+                                switch pkt {
+                                case .connAck(let rc) where rc == 0:
+                                    try await task.send(.data(MQTTWireCodec.encodeSubscribe(packetId: 1, topic: respTopic)))
+                                case .subAck:
+                                    if !sent {
+                                        sent = true
+                                        try await task.send(.data(MQTTWireCodec.encodePublish(topic: reqTopic, payload: reqPayload, retain: false)))
+                                    }
+                                case .publish(let t, let payload, _) where t == respTopic:
+                                    if let parsed = try? JSONDecoder().decode(BarkSyncResp.self, from: payload) {
+                                        return (parsed.ok == true, parsed.message ?? "已同步")
+                                    }
+                                default:
+                                    break
+                                }
+                            }
+                        }
+                        return nil
+                    }
+                    group.addTask {
+                        try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                        return nil
+                    }
+                    let first = try await group.next() ?? nil
+                    group.cancelAll()
+                    return first
+                }
+                if let result { return result }
+            } catch {
+                continue
+            }
+        }
+        return (false, "未连上电脑被控端，请确认电脑在线")
+    }
+
     private static func queryDirectoryCommand(commandType: String, deviceID: String, timeoutSeconds: Double) async -> AnywhereDirectoryRecord? {
         for brokerURL in AnywhereBrokerConfig.brokerURLs {
             if let found = await resolveOnBroker(brokerURL: brokerURL, commandType: commandType, deviceID: deviceID, timeoutSeconds: timeoutSeconds) {

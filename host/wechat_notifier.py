@@ -31,8 +31,51 @@ import tempfile
 import threading
 import time
 from typing import Callable
+import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+
+LAPDUO_ICON_URL = (
+    "https://raw.githubusercontent.com/zhenxiaow01-cmd/LapDuo/main/"
+    "App/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png"
+)
+
+
+def send_bark_apns_push(bark_endpoint: str, sender: str, preview: str) -> tuple[bool, str]:
+    """
+    Sends a native iOS APNs lock-screen notification via Bark (`https://api.day.app/<device_key>`).
+    - Works 24/7 even when the iPhone is locked or LapDuo is completely closed!
+    - Shows the Space-Black LapDuo icon and jumps directly to `lapduo://wechat` when tapped!
+    """
+    endpoint = (bark_endpoint or "").strip().rstrip("/")
+    if not endpoint:
+        return False, "未配置 Bark 推送链接"
+    payload = {
+        "title": f"微信 · {sender}",
+        "body": preview or "收到一条新微信消息",
+        "group": "LapDuoWeChat",
+        "icon": LAPDUO_ICON_URL,
+        "url": "lapduo://wechat",
+        "level": "timeSensitive",
+        "sound": "minuet",
+        "isArchive": 1,
+    }
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=raw,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "LapDuoHost/3.2",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            code = getattr(resp, "status", 200)
+            return (200 <= code < 300), f"HTTP {code}"
+    except Exception as exc:
+        return False, str(exc)
 
 import cv2
 import numpy as np

@@ -83,6 +83,10 @@ final class LapDuoSettingsStore: ObservableObject {
         didSet { persistJSON(customHotkeys, key: Keys.customHotkeys) }
     }
 
+    @Published var barkPushURL: String {
+        didSet { UserDefaults.standard.set(barkPushURL, forKey: Keys.barkPushURL) }
+    }
+
     private enum Keys {
         static let savedHosts = "com.lapduo.savedHosts.v1"
         static let aiMacros = "com.lapduo.aiMacros.v1"
@@ -99,6 +103,7 @@ final class LapDuoSettingsStore: ObservableObject {
         static let wechatNotificationsEnabled = "com.lapduo.wechatNotify.v31"
         static let quickPhrases = "com.lapduo.quickPhrases.v31"
         static let customHotkeys = "com.lapduo.customHotkeys.v31"
+        static let barkPushURL = "com.lapduo.barkPushURL.v32"
     }
 
     init() {
@@ -191,6 +196,8 @@ final class LapDuoSettingsStore: ObservableObject {
         } else {
             self.customHotkeys = CustomHotkeyItem.defaultHotkeys
         }
+
+        self.barkPushURL = defaults.string(forKey: Keys.barkPushURL) ?? ""
     }
 
     func addPhrase(_ item: QuickPhraseItem) {

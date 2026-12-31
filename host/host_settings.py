@@ -14,8 +14,27 @@ import hmac
 import json
 from pathlib import Path
 import secrets
+from urllib.parse import urlparse
 
 CONFIG_PATH = Path(__file__).resolve().parent / "host_config.json"
+
+
+def normalize_bark_url(raw: str) -> str:
+    """Normalize a user-pasted Bark URL (e.g. `https://api.day.app/KEY/这里改成你的内容`) to `https://api.day.app/KEY`."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        # Bare device key pasted
+        clean_key = text.strip("/").split("/")[0]
+        return f"https://api.day.app/{clean_key}" if clean_key else ""
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    parts = [p for p in parsed.path.split("/") if p]
+    if not parts:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}/{parts[0]}"
 
 
 def format_device_id(raw: str) -> str:
@@ -40,6 +59,7 @@ class HostSettings:
         self.access_password: str = ""
         self.trusted_token_hashes: list[str] = []
         self.enable_public_tunnel: bool = True
+        self.bark_push_url: str = ""
         self.load()
 
     def load(self) -> None:
@@ -54,6 +74,7 @@ class HostSettings:
                 if isinstance(hashes, list):
                     self.trusted_token_hashes = [str(x) for x in hashes if isinstance(x, str)]
                 self.enable_public_tunnel = bool(data.get("enable_public_tunnel", True))
+                self.bark_push_url = normalize_bark_url(str(data.get("bark_push_url", "")))
             except Exception:
                 pass
 
@@ -67,6 +88,7 @@ class HostSettings:
             "access_password": self.access_password,
             "trusted_token_hashes": self.trusted_token_hashes[-32:],
             "enable_public_tunnel": self.enable_public_tunnel,
+            "bark_push_url": self.bark_push_url,
         }
         self.path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -94,3 +116,8 @@ class HostSettings:
     def update_password(self, new_password: str) -> None:
         self.access_password = new_password.strip()
         self.save()
+
+    def update_bark_url(self, raw_url: str) -> str:
+        self.bark_push_url = normalize_bark_url(raw_url)
+        self.save()
+        return self.bark_push_url

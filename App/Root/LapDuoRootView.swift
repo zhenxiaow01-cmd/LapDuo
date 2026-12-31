@@ -197,10 +197,18 @@ struct LapDuoRootView: View {
             PhraseDeckSheet(session: session, settings: settings)
                 .presentationDetents([.medium, .large])
         }
+        .onReceive(NotificationCenter.default.publisher(for: .lapDuoOpenWeChatDeepLink)) { _ in
+            jumpToPCWeChat()
+        }
         .sheet(isPresented: $showWeChatInbox) {
+            let currentHost = settings.savedHosts.indices.contains(selectedHostIndex)
+                ? settings.savedHosts[selectedHostIndex]
+                : settings.savedHosts.first
             WeChatInboxSheet(
+                session: session,
                 manager: wxNotify,
                 settings: settings,
+                activeHost: currentHost,
                 onJumpToWeChat: { jumpToPCWeChat() }
             )
             .presentationDetents([.medium, .large])
