@@ -393,8 +393,8 @@ final class LapDuoCoreTests: XCTestCase {
             source: "wechat_badge_ocr",
             thumbnailBase64: nil
         )
-        let sealed = try AnywhereRelayRecord.sealGenericJSON(evt, deviceID: "554310076")
-        let opened = AnywhereRelayRecord.openGenericJSON(WeChatNotificationEvent.self, from: sealed, deviceID: "554310076")
+        let sealed = try AnywhereDirectoryRecord.sealGenericJSON(evt, deviceID: "554310076")
+        let opened = AnywhereDirectoryRecord.openGenericJSON(WeChatNotificationEvent.self, from: sealed, deviceID: "554310076")
         XCTAssertEqual(opened, evt)
         XCTAssertTrue(DeviceIDHelper.wechatNotifyTopic(forDeviceID: "554 310 076").hasPrefix("lapduo/v2/wxnotify/"))
 

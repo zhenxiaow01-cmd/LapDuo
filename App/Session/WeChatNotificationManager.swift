@@ -173,7 +173,7 @@ final class WeChatNotificationManager: NSObject, ObservableObject, UNUserNotific
                                 }
                             }
                         case .publish(let t, let payload, _) where t == topic:
-                            if let evt = AnywhereRelayRecord.openGenericJSON(WeChatNotificationEvent.self, from: payload, deviceID: deviceID) {
+                            if let evt = AnywhereDirectoryRecord.openGenericJSON(WeChatNotificationEvent.self, from: payload, deviceID: deviceID) {
                                 self.receiveWeChatEvent(evt, enabled: true)
                             }
                         default:
