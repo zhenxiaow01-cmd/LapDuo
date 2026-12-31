@@ -316,7 +316,7 @@ struct ConnectionHubView: View {
                                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Color.white)
                                 .padding(.horizontal, 4)
-                                .frame(minWidth: 14, height: 14)
+                                .frame(minWidth: 14, minHeight: 14)
                                 .background(Capsule().fill(LapDuoTheme.emerald))
                                 .offset(x: 4, y: -4)
                         }
