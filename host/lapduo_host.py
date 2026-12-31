@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+from typing import Awaitable, Callable
 from urllib.parse import parse_qs, quote
 
 _HOST_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +45,7 @@ from qr_svg import render_qr_svg
 from screen_capture import AdaptiveFlowController, LDF2TileEncoder, encode_ldf1_frame
 from tailremote_sidecar import ensure_started_and_get_endpoints, redact_url_secret
 from udp_p2p import UDPP2PEndpoint
+from wechat_notifier import WeChatNotificationMonitor
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -420,6 +422,19 @@ def capture_preview_jpeg_sync(max_width: int = 560, quality: int = 68) -> bytes:
         return b""
 
 
+def capture_hd_screenshot_sync(max_width: int = 2560, quality: int = 92) -> tuple[bytes, int, int]:
+    """Capture a full-clarity original-resolution 4:4:4 JPEG screenshot for iPhone Photos album saving."""
+    img = ImageGrab.grab(all_screens=False).convert("RGB")
+    w, h = img.size
+    if w > max_width:
+        nh = max(1, int(round(h * (max_width / float(w)))))
+        img = img.resize((max_width, nh), Image.Resampling.LANCZOS)
+        w, h = img.size
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
+    return buf.getvalue(), w, h
+
+
 if psutil is not None:
     try:
         psutil.cpu_percent(interval=None)
@@ -593,6 +608,27 @@ class LapDuoHostServer:
         self.bridge: HostAnywhereBridge | None = None
         self.audio = SystemAudioBroadcaster()
         self.file_rx = FileTransferReceiver()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._wx_subscribers: dict[str, Callable[[dict], Awaitable[None]]] = {}
+        self.wechat_monitor = WeChatNotificationMonitor(on_event=self._on_wechat_notification_threadsafe)
+
+    def _on_wechat_notification_threadsafe(self, evt: dict) -> None:
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(lambda e=evt: asyncio.create_task(self._broadcast_wechat_notification(e)))
+
+    async def _broadcast_wechat_notification(self, evt: dict) -> None:
+        msg = {"type": "wechat_notification", **evt}
+        for sub_id, send_fn in list(self._wx_subscribers.items()):
+            try:
+                await send_fn(msg)
+            except Exception:
+                self._wx_subscribers.pop(sub_id, None)
+        if self.bridge:
+            try:
+                await self.bridge.publish_wechat_notification(evt)
+            except Exception:
+                pass
 
     @property
     def device_id(self) -> str:
@@ -688,6 +724,17 @@ class LapDuoHostServer:
                 await send_json_fn({"type": "file_transfer_result", **res})
                 if res.get("message"):
                     await send_json_fn({"type": "toast", "message": str(res["message"])})
+        elif mtype == "capture_hd_screenshot":
+            loop = asyncio.get_running_loop()
+            jpg, sw, sh = await loop.run_in_executor(None, capture_hd_screenshot_sync)
+            await send_json_fn(
+                {
+                    "type": "hd_screenshot",
+                    "imageBase64": base64.b64encode(jpg).decode("ascii"),
+                    "screenWidth": sw,
+                    "screenHeight": sh,
+                }
+            )
         elif mtype == "ping":
             await send_json_fn({"type": "pong", "clientTs": msg.get("clientTs")})
 
@@ -791,8 +838,10 @@ class LapDuoHostServer:
                             await asyncio.sleep(max(0.025, dt - (time.perf_counter() - t0)))
                     finally:
                         self.audio.unsubscribe(f"relay:{sid}")
+                        self._wx_subscribers.pop(f"relay:{sid}", None)
                         self.relay_sessions.pop(sid, None)
 
+                self._wx_subscribers[f"relay:{session_id}"] = send_json_reply
                 sess.task = asyncio.create_task(relay_frame_pump(sess, session_id))
             else:
                 await send_json_reply({"type": "auth_result", "ok": False, "message": "长期访问密码不匹配"})
@@ -821,6 +870,12 @@ class LapDuoHostServer:
                 await send_json_reply({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
             else:
                 self.audio.unsubscribe(sub_key)
+        elif mtype == "wechat_notify_config":
+            sub_key = f"relay:{session_id}"
+            if bool(msg.get("enabled", True)):
+                self._wx_subscribers[sub_key] = send_json_reply
+            else:
+                self._wx_subscribers.pop(sub_key, None)
         elif mtype == "stream_config":
             sess.stream_cfg["fps"] = min(26 if sess.use_ldf2 else 14, int(msg.get("fps") or 20))
             sess.stream_cfg["quality"] = min(86, int(msg.get("quality") or 68))
@@ -834,6 +889,7 @@ class LapDuoHostServer:
 
     async def _close_p2p_session(self, session_id: str) -> None:
         self.audio.unsubscribe(f"p2p:{session_id}")
+        self._wx_subscribers.pop(f"p2p:{session_id}", None)
         ps = self.p2p_sessions.pop(session_id, None)
         if ps is None:
             return
@@ -973,6 +1029,7 @@ class LapDuoHostServer:
                         "message": "Connected via Domestic UDP P2P",
                     }
                 )
+                self._wx_subscribers[f"p2p:{session_id}"] = send_json
                 if ps.stream_cfg["mode"] == "terminal":
                     await ensure_p2p_powershell()
 
@@ -1043,6 +1100,12 @@ class LapDuoHostServer:
                 await send_json({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
             else:
                 self.audio.unsubscribe(sub_key)
+        elif mtype == "wechat_notify_config":
+            sub_key = f"p2p:{session_id}"
+            if bool(msg.get("enabled", True)):
+                self._wx_subscribers[sub_key] = send_json
+            else:
+                self._wx_subscribers.pop(sub_key, None)
         elif mtype == "stream_config":
             ps.stream_cfg["fps"] = int(msg.get("fps") or ps.stream_cfg["fps"])
             ps.stream_cfg["quality"] = int(msg.get("quality") or ps.stream_cfg["quality"])
@@ -1210,13 +1273,25 @@ class LapDuoHostServer:
             writer.close()
             return
 
+        if path.startswith("/api/wechat-test"):
+            evt = self.wechat_monitor.emit_test_notification()
+            body = json.dumps({"ok": True, "event": evt}, ensure_ascii=False).encode("utf-8")
+            resp = (
+                f"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+            ).encode("ascii") + body
+            writer.write(resp)
+            await writer.drain()
+            writer.close()
+            return
+
         if path.startswith("/api/status"):
             w, h, _, _ = get_screen_and_cursor()
             pulse = get_system_pulse(audio_ready=self.audio.available)
             body = json.dumps(
                 {
                     "ok": True,
-                    "hostVersion": "3.0.0",
+                    "hostVersion": "3.1.0",
                     "hostName": self.host_name,
                     "deviceId": self.device_id,
                     "formattedId": self.formatted_id,
@@ -1409,6 +1484,7 @@ class LapDuoHostServer:
                                 "message": "Connected (LDF2)" if use_ldf2 else "Connected",
                             }
                         )
+                        self._wx_subscribers[ws_audio_sub_id] = send_json
                         if stream_cfg["mode"] == "terminal":
                             await ensure_powershell()
                     else:
@@ -1447,6 +1523,11 @@ class LapDuoHostServer:
                         await send_json({"type": "toast", "message": "电脑声音已开启" if ok else "当前电脑无可用音频输出设备"})
                     else:
                         self.audio.unsubscribe(ws_audio_sub_id)
+                elif mtype == "wechat_notify_config":
+                    if bool(msg.get("enabled", True)):
+                        self._wx_subscribers[ws_audio_sub_id] = send_json
+                    else:
+                        self._wx_subscribers.pop(ws_audio_sub_id, None)
                 elif mtype == "stream_config":
                     stream_cfg["fps"] = int(msg.get("fps") or stream_cfg["fps"])
                     stream_cfg["quality"] = int(msg.get("quality") or stream_cfg["quality"])
@@ -1472,6 +1553,7 @@ class LapDuoHostServer:
         finally:
             stop_event.set()
             self.audio.unsubscribe(ws_audio_sub_id)
+            self._wx_subscribers.pop(ws_audio_sub_id, None)
             streamer_task.cancel()
             if authenticated and client_label in self.connected_clients:
                 self.connected_clients.remove(client_label)
@@ -1504,6 +1586,8 @@ def open_app_window(url: str) -> None:
 
 async def async_main(args: argparse.Namespace) -> None:
     srv = LapDuoHostServer(host=args.host, port=args.port, pin=args.pin)
+    srv._loop = asyncio.get_running_loop()
+    srv.wechat_monitor.start()
     if not args.no_hevc:
         loop = asyncio.get_running_loop()
         tr_info = await loop.run_in_executor(None, ensure_started_and_get_endpoints, srv.lan_ip, 7444, True)
@@ -1538,7 +1622,7 @@ async def async_main(args: argparse.Namespace) -> None:
 
     pw_info = srv.settings.access_password if srv.settings.access_password else "免密码（凭 9 位识别码或已绑定设备直连）"
     print("=" * 64, flush=True)
-    print(f"  折本 LapDuo Windows 被控端 v3.0.0 已启动 ({srv.host_name})", flush=True)
+    print(f"  折本 LapDuo Windows 被控端 v3.1.0 已启动 ({srv.host_name})", flush=True)
     print(f"  本机识别码 : {srv.formatted_id}  (永久固定不变)", flush=True)
     print(f"  长期访问码 : {pw_info}", flush=True)
     print(f"  局域网地址 : {srv.lan_ip}:{srv.port}", flush=True)
@@ -1555,6 +1639,7 @@ async def async_main(args: argparse.Namespace) -> None:
         async with server:
             await server.serve_forever()
     finally:
+        srv.wechat_monitor.stop()
         if tunnel_task:
             tunnel_task.cancel()
         if tunnel_mgr:

@@ -51,6 +51,10 @@ def h2c_topic(device_id: str, session_id: str) -> str:
     return f"lapduo/v2/h2c/{topic_token(device_id)}/{session_id}"
 
 
+def wechat_notify_topic(device_id: str) -> str:
+    return f"lapduo/v2/wxnotify/{topic_token(device_id)}"
+
+
 def _xor_keystream(data: bytes, key: bytes, nonce: bytes) -> bytes:
     out = bytearray(len(data))
     block_idx = 0
@@ -291,6 +295,25 @@ class HostAnywhereBridge:
         rec = self.build_record_fn()
         sealed = seal_directory_record(rec, self.device_id)
         pkt = mqtt_encode_publish(directory_topic(self.device_id), sealed, retain=False)
+        async with self._write_lock:
+            if self._writer:
+                self._writer.write(_ws_client_frame(0x2, pkt))
+                await self._writer.drain()
+
+    async def publish_wechat_notification(self, event_dict: dict) -> None:
+        """Publishes an end-to-end encrypted WeChat-only notification for Home-Hub / background iOS listeners."""
+        if not self._writer:
+            return
+        payload_obj = {
+            "id": str(event_dict.get("notificationId") or event_dict.get("id") or ""),
+            "sender": str(event_dict.get("sender") or "微信联系人"),
+            "preview": str(event_dict.get("preview") or "收到新微信消息"),
+            "timestamp": int(event_dict.get("timestamp") or int(time.time())),
+            "source": str(event_dict.get("source") or "wechat"),
+            "thumbnailBase64": event_dict.get("thumbnailBase64"),
+        }
+        sealed = seal_directory_record(payload_obj, self.device_id)
+        pkt = mqtt_encode_publish(wechat_notify_topic(self.device_id), sealed, retain=False)
         async with self._write_lock:
             if self._writer:
                 self._writer.write(_ws_client_frame(0x2, pkt))

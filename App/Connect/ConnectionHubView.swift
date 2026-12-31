@@ -17,7 +17,9 @@ struct ConnectionHubView: View {
     let safeInsets: EdgeInsets
     let flyInProgress: CGFloat
     @Binding var selectedHostIndex: Int
+    var onOpenWeChatInbox: () -> Void
 
+    @ObservedObject private var wxNotify = WeChatNotificationManager.shared
     @StateObject private var gyro = GyroParallaxMotion()
 
     @State private var isSheetExpanded = false
@@ -293,8 +295,36 @@ struct ConnectionHubView: View {
 
             Spacer(minLength: 6)
 
-            // Right single hero metric + subtle live workstation pulse refresh trigger
-            HStack(spacing: 8) {
+            // Right single hero metric + subtle WeChat notification bell + live workstation pulse refresh trigger
+            HStack(spacing: 7) {
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                    onOpenWeChatInbox()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: settings.wechatNotificationsEnabled ? "message.badge.filled.fill" : "message")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(settings.wechatNotificationsEnabled ? LapDuoTheme.emeraldDeep : LapDuoTheme.porcelainSoft)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                Circle()
+                                    .fill(LapDuoTheme.porcelainCard)
+                                    .overlay(Circle().strokeBorder(LapDuoTheme.porcelainLine, lineWidth: 0.7))
+                            )
+                        if wxNotify.unreadCount > 0 {
+                            Text("\(min(99, wxNotify.unreadCount))")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 14, height: 14)
+                                .background(Capsule().fill(LapDuoTheme.emerald))
+                                .offset(x: 4, y: -4)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("电脑微信消息通知")
+
                 if let host = activeHost {
                     Button {
                         TapticEngineManager.shared.mechKeyPress(isModifier: false)

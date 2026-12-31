@@ -24,6 +24,8 @@ struct LowerDeckContainerView: View {
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
     var onOpenQuickTransfer: () -> Void
+    var onOpenPhraseDeck: () -> Void
+    var onOpenWeChatInbox: () -> Void
 
     @State private var showDictationOverlay = false
 
@@ -49,7 +51,9 @@ struct LowerDeckContainerView: View {
                     onRequestChineseSpotlight: onRequestChineseSpotlight,
                     onOpenWindowSwitcher: onOpenWindowSwitcher,
                     onOpenMacroEditor: onOpenMacroEditor,
-                    onOpenQuickTransfer: onOpenQuickTransfer
+                    onOpenQuickTransfer: onOpenQuickTransfer,
+                    onOpenPhraseDeck: onOpenPhraseDeck,
+                    onOpenWeChatInbox: onOpenWeChatInbox
                 )
 
                 if isCoverCompact {

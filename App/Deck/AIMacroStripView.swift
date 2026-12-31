@@ -17,7 +17,10 @@ struct AIMacroStripView: View {
     var onOpenWindowSwitcher: () -> Void
     var onOpenMacroEditor: () -> Void
     var onOpenQuickTransfer: () -> Void
+    var onOpenPhraseDeck: () -> Void
+    var onOpenWeChatInbox: () -> Void
 
+    @ObservedObject private var wxNotify = WeChatNotificationManager.shared
     @State private var firedMacroId: String?
 
     var body: some View {
@@ -128,6 +131,37 @@ struct AIMacroStripView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("隔空传图与文件")
+
+                Button {
+                    session.captureHDScreenshotToPhotos()
+                } label: {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(session.isCapturingScreenshot ? LapDuoTheme.emerald : LapDuoTheme.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("一键高清截屏存入相册")
+
+                Button {
+                    TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                    onOpenPhraseDeck()
+                } label: {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LapDuoTheme.amber)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(LapDuoTheme.keycap)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("常用话术与组合热键")
 
                 Button {
                     TapticEngineManager.shared.mechKeyPress(isModifier: true)
@@ -279,6 +313,27 @@ struct AIMacroStripView: View {
                         onOpenQuickTransfer()
                     } label: {
                         Label("隔空传图 / 文件与剪贴板...", systemImage: "arrow.up.doc.on.clipboard")
+                    }
+
+                    Button {
+                        session.captureHDScreenshotToPhotos()
+                    } label: {
+                        Label("一键高清截屏存相册", systemImage: "camera.viewfinder")
+                    }
+
+                    Button {
+                        onOpenPhraseDeck()
+                    } label: {
+                        Label("常用话术与组合热键抽屉...", systemImage: "bolt.horizontal.fill")
+                    }
+
+                    Button {
+                        onOpenWeChatInbox()
+                    } label: {
+                        Label(
+                            wxNotify.unreadCount > 0 ? "电脑微信消息通知 (\(wxNotify.unreadCount) 条未读)" : "电脑微信消息通知...",
+                            systemImage: "message.badge.filled.fill"
+                        )
                     }
 
                     Button {

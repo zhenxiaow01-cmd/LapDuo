@@ -41,6 +41,11 @@ public enum DeviceIDHelper {
     public static func hostToClientTopic(forDeviceID rawID: String, sessionID: String) -> String {
         "lapduo/v2/h2c/\(topicToken(forDeviceID: rawID))/\(sessionID)"
     }
+
+    /// Dedicated encrypted MQTT topic for WeChat-only notifications (works even on the Home Hub before entering desktop!).
+    public static func wechatNotifyTopic(forDeviceID rawID: String) -> String {
+        "lapduo/v2/wxnotify/\(topicToken(forDeviceID: rawID))"
+    }
 }
 
 // MARK: - Encrypted Endpoint Directory Record (with TailRemote 120fps HEVC Stream URLs)
@@ -167,6 +172,53 @@ public struct AnywhereDirectoryRecord: Codable, Equatable, Sendable {
 
         let plain = xorKeystream(data: cipher, key: encKey, nonce: iv)
         return try? JSONDecoder().decode(AnywhereDirectoryRecord.self, from: plain)
+    }
+
+    /// Encrypts/decrypts any Codable payload (e.g. `WeChatNotificationEvent`) using the device-scoped directory cipher.
+    public static func sealGenericJSON<T: Encodable>(_ value: T, deviceID: String, nonce: Data? = nil) throws -> Data {
+        let plain = try JSONEncoder().encode(value)
+        let clean = DeviceIDHelper.normalize(deviceID)
+        let encKey = Data(SHA256.hash(data: Data(("lapduo-dir-enc-v2:" + clean).utf8)))
+        let macKey = SymmetricKey(data: Data(SHA256.hash(data: Data(("lapduo-dir-mac-v2:" + clean).utf8))))
+
+        let iv: Data = {
+            if let nonce, nonce.count == 12 { return nonce }
+            var bytes = [UInt8](repeating: 0, count: 12)
+            for i in 0..<12 { bytes[i] = UInt8.random(in: 0...255) }
+            return Data(bytes)
+        }()
+
+        let cipher = xorKeystream(data: plain, key: encKey, nonce: iv)
+        var macInput = Data()
+        macInput.append(iv)
+        macInput.append(cipher)
+        let tag = Data(HMAC<SHA256>.authenticationCode(for: macInput, using: macKey).prefix(16))
+
+        var out = Data(capacity: 12 + cipher.count + 16)
+        out.append(iv)
+        out.append(cipher)
+        out.append(tag)
+        return out
+    }
+
+    public static func openGenericJSON<T: Decodable>(_ type: T.Type, from sealed: Data, deviceID: String) -> T? {
+        guard sealed.count > 28 else { return nil }
+        let clean = DeviceIDHelper.normalize(deviceID)
+        let encKey = Data(SHA256.hash(data: Data(("lapduo-dir-enc-v2:" + clean).utf8)))
+        let macKey = SymmetricKey(data: Data(SHA256.hash(data: Data(("lapduo-dir-mac-v2:" + clean).utf8))))
+
+        let iv = sealed.subdata(in: 0..<12)
+        let cipher = sealed.subdata(in: 12..<(sealed.count - 16))
+        let tag = sealed.subdata(in: (sealed.count - 16)..<sealed.count)
+
+        var macInput = Data()
+        macInput.append(iv)
+        macInput.append(cipher)
+        let expectedTag = Data(HMAC<SHA256>.authenticationCode(for: macInput, using: macKey).prefix(16))
+        guard expectedTag == tag else { return nil }
+
+        let plain = xorKeystream(data: cipher, key: encKey, nonce: iv)
+        return try? JSONDecoder().decode(T.self, from: plain)
     }
 
     private static func xorKeystream(data: Data, key: Data, nonce: Data) -> Data {

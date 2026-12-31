@@ -383,4 +383,28 @@ final class LapDuoCoreTests: XCTestCase {
         XCTAssertEqual(opened?.activeApp, "WeChat")
         XCTAssertEqual(opened?.audioReady, true)
     }
+
+    func testV31WeChatNotificationEncryptionAndPhrases() throws {
+        let evt = WeChatNotificationEvent(
+            id: "wx-01",
+            sender: "越朗-外贸单",
+            preview: "好的，请发一下最新报价表",
+            timestamp: 1798685000,
+            source: "wechat_badge_ocr",
+            thumbnailBase64: nil
+        )
+        let sealed = try AnywhereRelayRecord.sealGenericJSON(evt, deviceID: "554310076")
+        let opened = AnywhereRelayRecord.openGenericJSON(WeChatNotificationEvent.self, from: sealed, deviceID: "554310076")
+        XCTAssertEqual(opened, evt)
+        XCTAssertTrue(DeviceIDHelper.wechatNotifyTopic(forDeviceID: "554 310 076").hasPrefix("lapduo/v2/wxnotify/"))
+
+        let cap = LapDuoClientEnvelope.captureHDScreenshot()
+        XCTAssertEqual(cap.type, "capture_hd_screenshot")
+        let wxCfg = LapDuoClientEnvelope.setWeChatNotify(enabled: true)
+        XCTAssertEqual(wxCfg.type, "wechat_notify_config")
+        XCTAssertEqual(wxCfg.enabled, true)
+
+        XCTAssertFalse(QuickPhraseItem.defaultPhrases.isEmpty)
+        XCTAssertEqual(CustomHotkeyItem.defaultHotkeys.first?.shortcutLabel, "Win+Shift+S")
+    }
 }

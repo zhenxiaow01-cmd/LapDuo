@@ -30,6 +30,7 @@ enum CoverCompactDeckMode: Int, CaseIterable {
 struct LapDuoRootView: View {
     @ObservedObject var session: RemoteSessionClient
     @ObservedObject var settings: LapDuoSettingsStore
+    @ObservedObject private var wxNotify = WeChatNotificationManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var hingeDegrees: Double?
@@ -40,6 +41,8 @@ struct LapDuoRootView: View {
     @State private var showWindowSwitcher = false
     @State private var showMacroEditor = false
     @State private var showQuickTransfer = false
+    @State private var showPhraseDeck = false
+    @State private var showWeChatInbox = false
     @State private var coverDeckMode: CoverCompactDeckMode = .compactTrackpad
     @State private var isFullScreenDesktop: Bool = false
     @State private var showFloatingMiniKeyboard: Bool = false
@@ -123,10 +126,20 @@ struct LapDuoRootView: View {
                             hingeDegrees: hingeDegrees,
                             safeInsets: safeInsets,
                             flyInProgress: flyInProgress,
-                            selectedHostIndex: $selectedHostIndex
+                            selectedHostIndex: $selectedHostIndex,
+                            onOpenWeChatInbox: { showWeChatInbox = true }
                         )
                         .opacity(session.state.isActive && !showHubOverlay ? 0.0 : 1.0)
                         .allowsHitTesting(!session.state.isActive)
+                    }
+
+                    // 3. Global WeChat-Only Live Notification Floating Banner (Works on BOTH Home Hub & Active Desktop!)
+                    if let wxEvent = wxNotify.activeBanner {
+                        wechatFloatingBanner(event: wxEvent, width: geo.size.width)
+                            .padding(.top, max(12, safeInsets.top + 8))
+                            .frame(width: geo.size.width, alignment: .top)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .zIndex(90)
                     }
                 }
                 .preferredColorScheme(useDarkStatusChrome ? .dark : .light)
@@ -135,12 +148,29 @@ struct LapDuoRootView: View {
         }
         .statusBarHidden(session.state.isActive)
         .observeDuoHinge(degrees: $hingeDegrees, isClosed: $isClosedCover)
+        .onAppear {
+            syncWeChatNotificationListener()
+            wxNotify.onTapOpenWeChat = {
+                jumpToPCWeChat()
+            }
+        }
+        .onChange(of: settings.wechatNotificationsEnabled) { _, enabled in
+            session.setWeChatNotificationsEnabled(enabled)
+            syncWeChatNotificationListener()
+            if enabled && wxNotify.authorizationStatus == .notDetermined {
+                wxNotify.requestAuthorization()
+            }
+        }
+        .onChange(of: selectedHostIndex) { _, _ in
+            syncWeChatNotificationListener()
+        }
         .onChange(of: session.state) { oldState, newState in
             handleSessionStateTransition(from: oldState, to: newState)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 session.handleAppBecameActive(autoSyncClipboard: settings.autoSyncClipboardOnForeground)
+                syncWeChatNotificationListener()
             }
         }
         .onChange(of: settings.savedHosts.count) { _, newCount in
@@ -149,6 +179,7 @@ struct LapDuoRootView: View {
             } else if selectedHostIndex >= newCount {
                 selectedHostIndex = max(0, newCount - 1)
             }
+            syncWeChatNotificationListener()
         }
         .sheet(isPresented: $showWindowSwitcher) {
             WindowSwitcherSheet(session: session, settings: settings)
@@ -161,6 +192,18 @@ struct LapDuoRootView: View {
         .sheet(isPresented: $showQuickTransfer) {
             QuickTransferSheet(session: session, settings: settings)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showPhraseDeck) {
+            PhraseDeckSheet(session: session, settings: settings)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showWeChatInbox) {
+            WeChatInboxSheet(
+                manager: wxNotify,
+                settings: settings,
+                onJumpToWeChat: { jumpToPCWeChat() }
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showHalfFoldSettingsSheet) {
             HalfFoldControlModalSheet(
@@ -316,7 +359,9 @@ struct LapDuoRootView: View {
                         },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
                         onOpenMacroEditor: { showMacroEditor = true },
-                        onOpenQuickTransfer: { showQuickTransfer = true }
+                        onOpenQuickTransfer: { showQuickTransfer = true },
+                        onOpenPhraseDeck: { showPhraseDeck = true },
+                        onOpenWeChatInbox: { showWeChatInbox = true }
                     )
                     .frame(width: lowerRect.width, height: lowerRect.height)
                     .offset(x: lowerRect.minX, y: lowerRect.minY)
@@ -340,7 +385,9 @@ struct LapDuoRootView: View {
                         },
                         onOpenWindowSwitcher: { showWindowSwitcher = true },
                         onOpenMacroEditor: { showMacroEditor = true },
-                        onOpenQuickTransfer: { showQuickTransfer = true }
+                        onOpenQuickTransfer: { showQuickTransfer = true },
+                        onOpenPhraseDeck: { showPhraseDeck = true },
+                        onOpenWeChatInbox: { showWeChatInbox = true }
                     )
                     .frame(width: fullSize.width, height: coverDeckHeight)
                     .offset(x: 0, y: stageRect.height)
@@ -438,6 +485,29 @@ struct LapDuoRootView: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            session.captureHDScreenshotToPhotos()
+                        } label: {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(session.isCapturingScreenshot ? LapDuoTheme.emerald : Color.white.opacity(0.88))
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            TapticEngineManager.shared.mechKeyPress(isModifier: false)
+                            showPhraseDeck = true
+                        } label: {
+                            Image(systemName: "bolt.horizontal.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LapDuoTheme.amber)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             TapticEngineManager.shared.mechKeyPress(isModifier: false)
                             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                                 showFloatingMiniKeyboard = false
@@ -498,6 +568,62 @@ struct LapDuoRootView: View {
                 .frame(width: fullSize.width, height: fullSize.height)
             }
 
+            // 3.5 Saved HD Screenshot Floating Preview + One-Tap System Share Pill
+            if let savedImg = session.lastSavedScreenshotImage {
+                VStack {
+                    Spacer()
+                    HStack {
+                        HStack(spacing: 8) {
+                            Image(uiImage: savedImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 44, height: 32)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("已存相册")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(LapDuoTheme.emerald)
+                                ShareLink(
+                                    item: Image(uiImage: savedImg),
+                                    preview: SharePreview("LapDuo 电脑原画截屏", image: Image(uiImage: savedImg))
+                                ) {
+                                    Text("立即转发 ›")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(Color.white)
+                                }
+                            }
+
+                            Button {
+                                session.dismissSavedScreenshotPreview()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(Color.white.opacity(0.65))
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.92))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(LapDuoTheme.emerald.opacity(0.55), lineWidth: 0.9)
+                                )
+                        )
+                        .shadow(color: Color.black.opacity(0.45), radius: 12, x: 0, y: 6)
+                        Spacer()
+                    }
+                    .padding(.leading, max(12, safeInsets.leading + 8))
+                    .padding(.bottom, isFullScreenDesktop ? max(56, safeInsets.bottom + 50) : max(18, safeInsets.bottom + 12))
+                }
+                .frame(width: fullSize.width, height: fullSize.height)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             // 4. Floating Mini Virtual Keyboard (works cleanly in Full-Screen, Outer Cover, AND Split Chinese Spotlight!)
             if showFloatingMiniKeyboard {
                 FloatingMiniKeyboardOverlay(
@@ -515,5 +641,100 @@ struct LapDuoRootView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: isFullScreenDesktop)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: coverDeckMode)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showFloatingMiniKeyboard)
+    }
+
+    // MARK: - V3.1 WeChat-Only Live Banner & Direct Jump Helper
+
+    private func syncWeChatNotificationListener() {
+        session.wechatNotificationsEnabled = settings.wechatNotificationsEnabled
+        let host = settings.savedHosts.indices.contains(selectedHostIndex)
+            ? settings.savedHosts[selectedHostIndex]
+            : settings.savedHosts.first
+        wxNotify.updateListener(deviceID: host?.deviceCode, enabled: settings.wechatNotificationsEnabled)
+    }
+
+    private func jumpToPCWeChat() {
+        wxNotify.dismissBanner()
+        wxNotify.markAllRead()
+        let wechatShortcut = QuickAppShortcut(id: "app-wechat", title: "微信", sfSymbol: "message.fill", query: "wechat", accentHex: "22C55E")
+        if session.state.isActive {
+            session.focusQuickApp(wechatShortcut)
+            return
+        }
+        guard let host = (settings.savedHosts.indices.contains(selectedHostIndex)
+            ? settings.savedHosts[selectedHostIndex]
+            : settings.savedHosts.first) else { return }
+        session.connect(
+            payload: host,
+            preferTailscale: false,
+            fps: settings.streamFPS,
+            quality: settings.streamQuality,
+            preset: settings.qualityPreset,
+            initialMode: .desktop,
+            onConnectedAction: {
+                session.focusQuickApp(wechatShortcut)
+            }
+        )
+    }
+
+    private func wechatFloatingBanner(event: WeChatNotificationEvent, width: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(LapDuoTheme.emerald.opacity(0.22))
+                    .frame(width: 30, height: 30)
+                Image(systemName: "message.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LapDuoTheme.emerald)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("微信 · \(event.sender)")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(event.preview)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                TapticEngineManager.shared.mechKeyPress(isModifier: true)
+                jumpToPCWeChat()
+            } label: {
+                Text("切到微信")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color.black)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Capsule().fill(LapDuoTheme.emerald))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                wxNotify.dismissBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: min(420, max(260, width - 24)))
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(red: 0.08, green: 0.10, blue: 0.11).opacity(0.94))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(LapDuoTheme.emerald.opacity(0.60), lineWidth: 1)
+                )
+        )
+        .shadow(color: Color.black.opacity(0.42), radius: 16, x: 0, y: 8)
     }
 }

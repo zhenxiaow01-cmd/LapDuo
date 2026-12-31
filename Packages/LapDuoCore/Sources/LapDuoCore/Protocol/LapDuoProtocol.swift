@@ -439,6 +439,16 @@ public struct LapDuoClientEnvelope: Codable, Equatable, Sendable {
         return env
     }
 
+    public static func setWeChatNotify(enabled: Bool) -> LapDuoClientEnvelope {
+        var env = LapDuoClientEnvelope(type: "wechat_notify_config")
+        env.enabled = enabled
+        return env
+    }
+
+    public static func captureHDScreenshot() -> LapDuoClientEnvelope {
+        LapDuoClientEnvelope(type: "capture_hd_screenshot")
+    }
+
     public static func fileTransferChunk(
         transferId: String,
         fileName: String,
@@ -492,6 +502,126 @@ public struct QuickAppShortcut: Codable, Equatable, Identifiable, Sendable {
     ]
 }
 
+// MARK: - WeChat-Only Notification Payload (`LapDuo 3.1`)
+
+public struct WeChatNotificationEvent: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let sender: String
+    public let preview: String
+    public let timestamp: Int64
+    public let source: String
+    public let thumbnailBase64: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        sender: String,
+        preview: String,
+        timestamp: Int64 = Int64(Date().timeIntervalSince1970),
+        source: String = "wechat",
+        thumbnailBase64: String? = nil
+    ) {
+        self.id = id
+        self.sender = sender
+        self.preview = preview
+        self.timestamp = timestamp
+        self.source = source
+        self.thumbnailBase64 = thumbnailBase64
+    }
+}
+
+// MARK: - Quick Phrase & Custom Hotkey Drawer Models (`LapDuo 3.1`)
+
+public struct QuickPhraseItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var content: String
+    public var submitEnter: Bool
+    public var category: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        content: String,
+        submitEnter: Bool = false,
+        category: String = "常用回复"
+    ) {
+        self.id = id
+        self.title = title
+        self.content = content
+        self.submitEnter = submitEnter
+        self.category = category
+    }
+
+    public static let defaultPhrases: [QuickPhraseItem] = [
+        QuickPhraseItem(
+            id: "phrase-received",
+            title: "收到，马上处理",
+            content: "好的收到，我这边马上确认并回复您。",
+            submitEnter: true,
+            category: "中文办公"
+        ),
+        QuickPhraseItem(
+            id: "phrase-later",
+            title: "稍后发报价单",
+            content: "好的，我核对一下型号和价格，稍后发最新报价单给您。",
+            submitEnter: true,
+            category: "中文办公"
+        ),
+        QuickPhraseItem(
+            id: "phrase-en-intro",
+            title: "EN: 发送目录与报价",
+            content: "Thanks for reaching out! I'll send over our latest catalogue and quotation right away. Which model and quantity are you looking for?",
+            submitEnter: false,
+            category: "外贸英文"
+        ),
+        QuickPhraseItem(
+            id: "phrase-en-follow",
+            title: "EN: 跟进确认",
+            content: "Hi, just following up on my previous message. Please let me know if you need samples or detailed specs!",
+            submitEnter: false,
+            category: "外贸英文"
+        )
+    ]
+}
+
+public struct CustomHotkeyItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var key: String
+    public var modifiers: [RemoteKeyModifier]
+    public var sfSymbol: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        key: String,
+        modifiers: [RemoteKeyModifier],
+        sfSymbol: String = "command"
+    ) {
+        self.id = id
+        self.title = title
+        self.key = key
+        self.modifiers = modifiers
+        self.sfSymbol = sfSymbol
+    }
+
+    public var shortcutLabel: String {
+        let mods = modifiers.map { $0.rawValue.capitalized }
+        return (mods + [key.uppercased()]).joined(separator: "+")
+    }
+
+    public static let defaultHotkeys: [CustomHotkeyItem] = [
+        CustomHotkeyItem(id: "hk-snip", title: "区域截屏", key: "s", modifiers: [.win, .shift], sfSymbol: "crop"),
+        CustomHotkeyItem(id: "hk-copy", title: "复制", key: "c", modifiers: [.ctrl], sfSymbol: "doc.on.doc"),
+        CustomHotkeyItem(id: "hk-paste", title: "粘贴", key: "v", modifiers: [.ctrl], sfSymbol: "doc.on.clipboard"),
+        CustomHotkeyItem(id: "hk-undo", title: "撤销", key: "z", modifiers: [.ctrl], sfSymbol: "arrow.uturn.backward"),
+        CustomHotkeyItem(id: "hk-all", title: "全选", key: "a", modifiers: [.ctrl], sfSymbol: "checkmark.square"),
+        CustomHotkeyItem(id: "hk-alttab", title: "切换窗口", key: "tab", modifiers: [.alt], sfSymbol: "macwindow.on.rectangle"),
+        CustomHotkeyItem(id: "hk-close-tab", title: "关标签页", key: "w", modifiers: [.ctrl], sfSymbol: "xmark.square"),
+        CustomHotkeyItem(id: "hk-desktop", title: "显示桌面", key: "d", modifiers: [.win], sfSymbol: "desktopcomputer")
+    ]
+}
+
 // MARK: - Host -> Client JSON Envelope
 
 public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
@@ -523,6 +653,13 @@ public struct LapDuoServerEnvelope: Codable, Equatable, Sendable {
     public let cpuPercent: Int?
     public let memPercent: Int?
     public let activeApp: String?
+    // V3.1 WeChat-only notification fields
+    public let notificationId: String?
+    public let sender: String?
+    public let preview: String?
+    public let timestamp: Int64?
+    public let source: String?
+    public let thumbnailBase64: String?
 }
 
 // MARK: - Low-Latency Binary Desktop Frame (`LDF1` 20-byte Header + Raw JPEG)

@@ -96,6 +96,11 @@ final class RemoteSessionClient: ObservableObject {
     @Published var hostPulses: [String: HostLivePulse] = [:]
     @Published var isRefreshingLivePulse: Bool = false
     @Published var snapshotRevision: Int = 0
+    // V3.1 HD Screenshot to iPhone Photos & WeChat-Only Notifications
+    @Published var isCapturingScreenshot: Bool = false
+    @Published var lastSavedScreenshotImage: UIImage?
+    var wechatNotificationsEnabled: Bool = true
+    private var screenshotPreviewDismissTask: Task<Void, Never>?
 
     @Published var terminalLines: [String] = [
         "Windows PowerShell · LapDuo Remote Session Ready",
@@ -729,6 +734,65 @@ final class RemoteSessionClient: ObservableObject {
             return
         }
         send(.getClipboard())
+    }
+
+    func setWeChatNotificationsEnabled(_ enabled: Bool) {
+        wechatNotificationsEnabled = enabled
+        if state.isActive && !isSandboxMode {
+            send(.setWeChatNotify(enabled: enabled))
+        }
+    }
+
+    /// Requests a crisp full-resolution original PC screenshot and saves it straight to iPhone Photos!
+    func captureHDScreenshotToPhotos() {
+        TapticEngineManager.shared.mechKeyPress(isModifier: true)
+        if isSandboxMode, let img = currentFrameImage {
+            saveReceivedScreenshotToPhotos(img)
+            return
+        }
+        guard !isCapturingScreenshot else { return }
+        isCapturingScreenshot = true
+        showToast("正在抓取电脑原画高清截屏...")
+        send(.captureHDScreenshot())
+        // Fallback: if host is older and doesn't reply within 2.5s, save current live frame directly
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, self.isCapturingScreenshot else { return }
+            self.isCapturingScreenshot = false
+            if let fallback = self.currentFrameImage {
+                self.saveReceivedScreenshotToPhotos(fallback)
+            } else {
+                self.showToast("截屏超时，请重试")
+            }
+        }
+    }
+
+    private func saveReceivedScreenshotToPhotos(_ image: UIImage) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await PhotoAlbumSaver.saveToPhotos(image)
+            switch result {
+            case .saved:
+                self.lastSavedScreenshotImage = image
+                self.showToast("高清原图已存入 iPhone 相册")
+                self.screenshotPreviewDismissTask?.cancel()
+                self.screenshotPreviewDismissTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 4_800_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.lastSavedScreenshotImage = nil
+                }
+            case .denied:
+                self.showToast("请在系统设置中允许折本保存照片到相册")
+            case .failed(let msg):
+                self.showToast("保存相册失败：\(msg)")
+            }
+        }
+    }
+
+    func dismissSavedScreenshotPreview() {
+        screenshotPreviewDismissTask?.cancel()
+        screenshotPreviewDismissTask = nil
+        lastSavedScreenshotImage = nil
     }
 
     func autoSyncClipboardIfNeeded() {
@@ -1448,6 +1512,7 @@ final class RemoteSessionClient: ObservableObject {
                 }
 
                 send(.listWindows())
+                send(.setWeChatNotify(enabled: wechatNotificationsEnabled))
                 if qualityPreset != .auto {
                     send(.setStreamConfig(fps: 35, quality: 82, mode: upperMode, monitorId: activeMonitorId, preset: qualityPreset.rawValue))
                 }
@@ -1509,6 +1574,27 @@ final class RemoteSessionClient: ObservableObject {
             if let name = env.fileName {
                 lastCompletedTransferNote = env.ok == true ? "\(name) · 已送达" : "\(name) · 失败"
             }
+
+        case "hd_screenshot":
+            isCapturingScreenshot = false
+            if let b64 = env.imageBase64,
+               let imgData = Data(base64Encoded: b64),
+               let img = UIImage(data: imgData) {
+                saveReceivedScreenshotToPhotos(img)
+            } else {
+                showToast("未能解析电脑原画截图")
+            }
+
+        case "wechat_notification":
+            let evt = WeChatNotificationEvent(
+                id: env.notificationId ?? UUID().uuidString,
+                sender: env.sender ?? "微信联系人",
+                preview: env.preview ?? "收到新微信消息",
+                timestamp: env.timestamp ?? Int64(Date().timeIntervalSince1970),
+                source: env.source ?? "wechat",
+                thumbnailBase64: env.thumbnailBase64
+            )
+            WeChatNotificationManager.shared.receiveWeChatEvent(evt, enabled: wechatNotificationsEnabled)
 
         case "pong":
             lastPongArrivedAt = CACurrentMediaTime()

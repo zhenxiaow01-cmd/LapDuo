@@ -23,8 +23,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lapduo.remote
-        MARKETING_VERSION: "3.0.0"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "3.1.0"
+        CURRENT_PROJECT_VERSION: "15"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         DEVELOPMENT_TEAM: ""
@@ -56,6 +56,7 @@ targets:
         NSCameraUsageDescription: "扫描电脑端 LapDuo 被控端二维码，一键完成远程桌面连接配对。"
         NSMicrophoneUsageDescription: "支持使用系统语音听写将整句中文指令直接发往远程电脑输入框。"
         NSPhotoLibraryUsageDescription: "选择相册图片隔空直传到远程电脑并自动写入 Windows 剪贴板。"
+        NSPhotoLibraryAddUsageDescription: "将远程电脑高清原画截屏直接保存到 iPhone 系统相册。"
         UIApplicationSupportsIndirectInputEvents: true
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:

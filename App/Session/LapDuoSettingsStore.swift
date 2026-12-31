@@ -71,6 +71,18 @@ final class LapDuoSettingsStore: ObservableObject {
         didSet { persistJSON(quickApps, key: Keys.quickApps) }
     }
 
+    @Published var wechatNotificationsEnabled: Bool {
+        didSet { UserDefaults.standard.set(wechatNotificationsEnabled, forKey: Keys.wechatNotificationsEnabled) }
+    }
+
+    @Published var quickPhrases: [QuickPhraseItem] {
+        didSet { persistJSON(quickPhrases, key: Keys.quickPhrases) }
+    }
+
+    @Published var customHotkeys: [CustomHotkeyItem] {
+        didSet { persistJSON(customHotkeys, key: Keys.customHotkeys) }
+    }
+
     private enum Keys {
         static let savedHosts = "com.lapduo.savedHosts.v1"
         static let aiMacros = "com.lapduo.aiMacros.v1"
@@ -84,6 +96,9 @@ final class LapDuoSettingsStore: ObservableObject {
         static let coverDeckExpanded = "com.lapduo.coverDeckExpanded.v1"
         static let autoSyncClipboardOnForeground = "com.lapduo.autoSyncClipboard.v3"
         static let quickApps = "com.lapduo.quickApps.v3"
+        static let wechatNotificationsEnabled = "com.lapduo.wechatNotify.v31"
+        static let quickPhrases = "com.lapduo.quickPhrases.v31"
+        static let customHotkeys = "com.lapduo.customHotkeys.v31"
     }
 
     init() {
@@ -154,6 +169,44 @@ final class LapDuoSettingsStore: ObservableObject {
         } else {
             self.quickApps = QuickAppShortcut.defaultShortcuts
         }
+
+        if defaults.object(forKey: Keys.wechatNotificationsEnabled) != nil {
+            self.wechatNotificationsEnabled = defaults.bool(forKey: Keys.wechatNotificationsEnabled)
+        } else {
+            self.wechatNotificationsEnabled = true
+        }
+
+        if let data = defaults.data(forKey: Keys.quickPhrases),
+           let decoded = try? JSONDecoder().decode([QuickPhraseItem].self, from: data),
+           !decoded.isEmpty {
+            self.quickPhrases = decoded
+        } else {
+            self.quickPhrases = QuickPhraseItem.defaultPhrases
+        }
+
+        if let data = defaults.data(forKey: Keys.customHotkeys),
+           let decoded = try? JSONDecoder().decode([CustomHotkeyItem].self, from: data),
+           !decoded.isEmpty {
+            self.customHotkeys = decoded
+        } else {
+            self.customHotkeys = CustomHotkeyItem.defaultHotkeys
+        }
+    }
+
+    func addPhrase(_ item: QuickPhraseItem) {
+        quickPhrases.insert(item, at: 0)
+    }
+
+    func removePhrase(id: String) {
+        quickPhrases.removeAll { $0.id == id }
+    }
+
+    func addHotkey(_ item: CustomHotkeyItem) {
+        customHotkeys.insert(item, at: 0)
+    }
+
+    func removeHotkey(id: String) {
+        customHotkeys.removeAll { $0.id == id }
     }
 
     func togglePinnedApp(title: String, query: String, sfSymbol: String = "macwindow") {
