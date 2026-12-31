@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import ctypes
 from ctypes import wintypes
+from difflib import SequenceMatcher
 import hashlib
 import io
 import json
@@ -307,28 +308,34 @@ class RapidOCRCardEngine:
     def recognize_chat_card(self, text_crop_bgr: np.ndarray) -> tuple[str, str]:
         """Directly extracts `(sender, preview)` from a WeChat 4.x chat-row text crop with ~99.5% accuracy."""
         if text_crop_bgr.size == 0:
-            return "微信联系人", "收到一条新微信消息"
+            return "", ""
         with self._lock:
             if self._ensure_models() and self._rec_only is not None:
                 h, w = text_crop_bgr.shape[:2]
                 mid = h // 2
-                # Top half = sender name (crop off rightmost 44px timestamp column!)
-                top_strip = text_crop_bgr[max(0, 3) : min(h, mid + 2), 0 : max(44, w - 44)]
-                # Bottom half = message preview (full width minus 4px right margin)
-                bot_strip = text_crop_bgr[max(0, mid - 2) : max(1, h - 3), 0 : max(44, w - 4)]
+                # Top half = sender name (crop off rightmost 40px timestamp column only!)
+                top_raw = text_crop_bgr[max(0, 2) : min(h, mid + 3), 0 : max(44, w - 40)]
+                # Bottom half = message preview (full width minus 4px right border)
+                bot_raw = text_crop_bgr[max(0, mid - 2) : max(1, h - 2), 0 : max(44, w - 4)]
+
+                def prep(strip: np.ndarray) -> np.ndarray:
+                    up = cv2.resize(strip, (strip.shape[1] * 2, strip.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
+                    # Add clean 10px edge padding matching the strip's own background so top/bottom strokes are NEVER clipped!
+                    return cv2.copyMakeBorder(up, 10, 10, 10, 10, cv2.BORDER_REPLICATE)
+
                 sender = ""
                 preview = ""
                 try:
-                    r1, _ = self._rec_only(top_strip)
-                    if r1 and r1[0] and float(r1[0][1]) >= 0.45:
+                    r1, _ = self._rec_only(prep(top_raw))
+                    if r1 and r1[0] and float(r1[0][1]) >= 0.55:
                         sender = _strip_time_suffix(str(r1[0][0]))
-                    r2, _ = self._rec_only(bot_strip)
-                    if r2 and r2[0] and float(r2[0][1]) >= 0.45:
-                        preview = str(r2[0][0]).strip()
+                    r2, _ = self._rec_only(prep(bot_raw))
+                    if r2 and r2[0] and float(r2[0][1]) >= 0.55:
+                        preview = _clean_preview_text(str(r2[0][0]))
                 except Exception:
                     pass
                 if sender or preview:
-                    return (sender[:36] or "微信联系人"), (preview[:120] or "收到新消息（点击切到微信查看）")
+                    return sender[:36], preview[:120]
         lines = self._fallback.recognize_bgr(text_crop_bgr)
         return parse_ocr_sender_and_preview(lines)
 
@@ -550,6 +557,28 @@ def _strip_time_suffix(text: str) -> str:
     return cleaned or text.strip()
 
 
+def _clean_preview_text(text: str) -> str:
+    t = text.strip()
+    # Strip trailing OCR edge artifacts like "((" or "||" caused by right border lines
+    t = re.sub(r"[\(\)\|]{2,}\s*$", "", t).strip()
+    return t
+
+
+def _norm_compare(text: str) -> str:
+    return re.sub(r"[\s\W_]+", "", (text or "").lower())
+
+
+def _is_similar_text(a: str, b: str, threshold: float = 0.72) -> bool:
+    na, nb = _norm_compare(a), _norm_compare(b)
+    if not na and not nb:
+        return True
+    if not na or not nb:
+        return False
+    if na == nb or na in nb or nb in na:
+        return True
+    return SequenceMatcher(None, na, nb).ratio() >= threshold
+
+
 def parse_ocr_sender_and_preview(lines: list[dict]) -> tuple[str, str]:
     """Splits OCR lines vertically into `(sender, message_preview)`."""
     if not lines:
@@ -645,26 +674,24 @@ class WeChatNotificationMonitor:
         self._thread: threading.Thread | None = None
         self._wpn_last_id: int = -1
 
-        # Visual baselines (initialized silently on first observation -> ZERO stale flood on startup!)
+        # Semantic baselines (OCR text-based -> 100% immune to 1px anti-aliasing jitter & duplicate floods!)
         self._visual_initialized: bool = False
-        self._badge_hashes_by_row: dict[int, str] = {}  # quantized_row -> text_dhash
-        self._badge_seen_hashes: set[str] = set()
-        self._active_row_sender_hash: str = ""
-        self._active_row_preview_hash: str = ""
-        self._total_badge_hash: str = ""
+        self._known_unread_cards: list[tuple[str, str]] = []  # [(sender, preview), ...]
+        self._active_chat_sender: str = ""
+        self._active_chat_preview: str = ""
         self._total_badge_count: int | None = None
         self._popup_hashes: dict[int, str] = {}
 
         # Metadata-only WAL watcher for minimized/tray-hidden WeChat (NEVER reads file contents!)
         self._wal_paths: list[Path] = []
         self._last_wal_discover: float = 0.0
-        self._wal_baseline: dict[str, tuple[int, int]] = {}  # path -> (mtime_ns, size)
+        self._wal_baseline: dict[str, tuple[int, int]] = {}
         self._wal_initialized: bool = False
         self._last_fg_wechat_ts: float = 0.0
         self._last_visual_event_ts: float = 0.0
         self._last_wal_alert_ts: float = 0.0
 
-        self._recent_sent: dict[str, float] = {}
+        self._recent_sent: list[tuple[str, str, float]] = []  # (sender, preview, monotonic_ts), 2-hour dedup!
         self.recent_events: list[dict] = []
         self._enabled = True
 
@@ -693,17 +720,29 @@ class WeChatNotificationMonitor:
         self._dispatch_event(evt, bypass_dedup=True)
         return evt
 
+    def _was_recently_sent(self, sender: str, preview: str, now: float) -> bool:
+        # 2-hour semantic deduplication window so an existing unread item NEVER spams repeatedly!
+        self._recent_sent = [item for item in self._recent_sent if now - item[2] < 7200.0]
+        for s_old, p_old, _ts in self._recent_sent:
+            if _is_similar_text(sender, s_old, 0.72) and _is_similar_text(preview, p_old, 0.72):
+                return True
+        return False
+
+    def _is_known_card(self, sender: str, preview: str) -> bool:
+        for s_old, p_old in self._known_unread_cards:
+            if _is_similar_text(sender, s_old, 0.72) and _is_similar_text(preview, p_old, 0.72):
+                return True
+        return False
+
     def _dispatch_event(self, evt: dict, bypass_dedup: bool = False) -> None:
         now = time.monotonic()
-        dedup_key = f"{evt.get('sender', '')}|{evt.get('preview', '')}"
-        if not bypass_dedup:
-            last_ts = self._recent_sent.get(dedup_key, 0.0)
-            if now - last_ts < 10.0:
-                return
-        self._recent_sent[dedup_key] = now
-        if len(self._recent_sent) > 80:
-            cutoff = now - 60.0
-            self._recent_sent = {k: v for k, v in self._recent_sent.items() if v >= cutoff}
+        sender = str(evt.get("sender") or "")
+        preview = str(evt.get("preview") or "")
+        if not bypass_dedup and self._was_recently_sent(sender, preview, now):
+            return
+        self._recent_sent.append((sender, preview, now))
+        if len(self._recent_sent) > 120:
+            self._recent_sent = self._recent_sent[-120:]
 
         self.recent_events.insert(0, evt)
         if len(self.recent_events) > 30:
@@ -792,81 +831,99 @@ class WeChatNotificationMonitor:
         fired = False
         now = time.monotonic()
 
-        # Left chat-list geometry calibrated from real WeChat 4.x (`818x632` -> list x=[62..306], badge right edge ~123, text starts cleanly at x=130)
+        # Left chat-list geometry calibrated from real WeChat 4.x (`818x632`):
+        # - Avatar top-right unread red dot lives strictly in x = [list_x0+42 .. list_x0+68] (rejects icons inside avatars!)
+        # - Chat text starts cleanly after badge right edge + 7px so NO avatar edge artifacts ever leak into OCR!
         list_x0 = max(58, int(w * 0.075))
-        list_x1 = min(370, max(list_x0 + 224, int(w * 0.378)))
-        text_x0 = min(list_x0 + 68, list_x1 - 110)
+        list_x1 = min(370, max(list_x0 + 235, int(w * 0.378)))
 
-        # --- 2a. Unread Red-Badge Rows ---
-        badge_x0 = list_x0 + 30
-        badge_x1 = min(list_x0 + 78, list_x1)
+        # --- 2a. Strict Avatar-Corner Unread Red-Badge Rows ---
+        badge_x0 = list_x0 + 42
+        badge_x1 = min(list_x0 + 68, list_x1)
         badge_strip = bgr[52 : h - 10, badge_x0:badge_x1]
         red_mask = (
-            (badge_strip[:, :, 2] >= 200)
-            & (badge_strip[:, :, 1] <= 102)
-            & (badge_strip[:, :, 0] <= 102)
+            (badge_strip[:, :, 2] >= 205)
+            & (badge_strip[:, :, 1] <= 95)
+            & (badge_strip[:, :, 0] <= 95)
         ).astype(np.uint8) * 255
 
         num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(red_mask, connectivity=8)
-        current_by_row: dict[int, tuple[str, np.ndarray, np.ndarray]] = {}
+        raw_badges: list[tuple[int, int, int, int]] = []  # (cy_abs, cx_abs, bw, bh)
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
             bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
             bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            if area < 20 or area > 750 or bw > 40 or bh > 30:
+            fill = area / float(max(1, bw * bh))
+            aspect = bw / float(max(1, bh))
+            # True WeChat unread dot/pill: solid circle/capsule (11..22px tall, 11..34px wide, fill>=0.45, area>=75).
+            # Completely rejects avatar decorations like Tencent News red scarf (19x7, area=54) or 6x6 dots!
+            if not (11 <= bh <= 22 and 11 <= bw <= 34 and 0.70 <= aspect <= 2.4 and fill >= 0.45 and area >= 75):
                 continue
+            cx_abs = int(round(centroids[lbl][0])) + badge_x0
             cy_abs = int(round(centroids[lbl][1])) + 52
-            row_key = cy_abs // 56
-            card_y0 = max(52, cy_abs - 14)
-            card_y1 = min(h - 6, card_y0 + 64)
-            if card_y1 - card_y0 < 32:
-                continue
+            raw_badges.append((cy_abs, cx_abs, bw, bh))
 
-            full_card = bgr[card_y0:card_y1, list_x0:list_x1]
-            text_crop = bgr[card_y0:card_y1, text_x0:list_x1]
-            if text_crop.shape[1] < 50:
+        # Deduplicate badges belonging to the same 64px row (keep rightmost/topmost)
+        raw_badges.sort(key=lambda b: b[0])
+        dedup_badges: list[tuple[int, int, int, int]] = []
+        for b in raw_badges:
+            if dedup_badges and abs(b[0] - dedup_badges[-1][0]) < 42:
                 continue
-            vhash = _dhash_region(text_crop)
-            current_by_row[row_key] = (vhash, text_crop, full_card)
+            dedup_badges.append(b)
+
+        current_unread_parsed: list[tuple[str, str, np.ndarray]] = []
+        for cy_abs, cx_abs, bw, _bh in dedup_badges:
+            # Red dot center sits ~15px below the exact top of its 64px chat row
+            card_y0 = max(52, cy_abs - 15)
+            card_y1 = min(h - 6, cy_abs + 49)
+            if card_y1 - card_y0 < 44:
+                continue
+            row_text_x0 = max(list_x0 + 68, cx_abs + (bw // 2) + 7)
+            if list_x1 - row_text_x0 < 70:
+                continue
+            full_card = bgr[card_y0:card_y1, list_x0:list_x1]
+            text_crop = bgr[card_y0:card_y1, row_text_x0:list_x1]
+            sender, preview = self._ocr.recognize_chat_card(text_crop)
+            if sender and preview:
+                current_unread_parsed.append((sender, preview, full_card))
 
         # --- 2b. Currently Selected Green Chat Row (NO red badge when active!) ---
         sel_bounds = _extract_selected_green_row_bounds(bgr, list_x0, list_x1)
-        sel_sender_hash = ""
-        sel_preview_hash = ""
-        sel_text_crop: np.ndarray | None = None
+        sel_sender = ""
+        sel_preview = ""
         sel_full_card: np.ndarray | None = None
         if sel_bounds is not None:
             sy0, sy1 = sel_bounds
-            mid_y = sy0 + (sy1 - sy0) // 2
+            sel_text_x0 = min(list_x0 + 68, list_x1 - 80)
             sel_full_card = bgr[sy0:sy1, list_x0:list_x1]
-            sel_text_crop = bgr[sy0:sy1, text_x0:list_x1]
-            # Split top half (sender name) vs bottom half (message preview) so switching chats NEVER falsely alerts!
-            top_half = bgr[sy0:mid_y, text_x0 : max(text_x0 + 40, list_x1 - 44)]
-            bot_half = bgr[mid_y:sy1, text_x0:list_x1]
-            if top_half.size > 0 and bot_half.size > 0:
-                sel_sender_hash = _dhash_region(top_half)
-                sel_preview_hash = _dhash_region(bot_half)
+            sel_text_crop = bgr[sy0:sy1, sel_text_x0:list_x1]
+            if sel_text_crop.shape[1] >= 70:
+                sel_sender, sel_preview = self._ocr.recognize_chat_card(sel_text_crop)
 
         # --- 2c. Left-Rail Total Unread Counter Badge (x in [32..64], y in [75..135]) ---
         rail_patch = bgr[75:135, 32:64]
-        rail_red_px = int(np.sum((rail_patch[:, :, 2] >= 200) & (rail_patch[:, :, 1] <= 102) & (rail_patch[:, :, 0] <= 102)))
-        rail_hash = _dhash_region(rail_patch) if rail_red_px >= 25 else "ZERO"
+        rail_red_px = int(np.sum((rail_patch[:, :, 2] >= 205) & (rail_patch[:, :, 1] <= 95) & (rail_patch[:, :, 0] <= 95)))
+        rail_count: int | None = 0 if rail_red_px < 35 else None
+        if rail_count is None:
+            for ln in self._ocr.recognize_bgr(rail_patch):
+                m = re.search(r"\d+", str(ln.get("text") or ""))
+                if m:
+                    rail_count = int(m.group(0))
+                    break
 
         if not self._visual_initialized:
-            self._badge_hashes_by_row = {k: v[0] for k, v in current_by_row.items()}
-            self._badge_seen_hashes = {v[0] for v in current_by_row.values()}
-            self._active_row_sender_hash = sel_sender_hash
-            self._active_row_preview_hash = sel_preview_hash
-            self._total_badge_hash = rail_hash
+            self._known_unread_cards = [(s, p) for s, p, _ in current_unread_parsed]
+            self._active_chat_sender = sel_sender
+            self._active_chat_preview = sel_preview
+            self._total_badge_count = rail_count
             self._visual_initialized = True
             return False
 
-        # Trigger 2a: Any brand-new unread badge card (hash wasn't seen in previous scan!)
-        for row_key, (vhash, text_crop, full_card) in current_by_row.items():
-            if vhash in self._badge_seen_hashes:
+        # Trigger 2a: Brand-new unread sender OR substantially new preview text (immune to 1-char OCR jitter!)
+        for sender, preview, full_card in current_unread_parsed:
+            if self._is_known_card(sender, preview):
                 continue
-            sender, preview = self._ocr.recognize_chat_card(text_crop)
             thumb = _encode_thumb_b64(full_card, max_w=280, quality=70)
             self._dispatch_event(
                 {
@@ -881,24 +938,22 @@ class WeChatNotificationMonitor:
             fired = True
             self._last_visual_event_ts = now
 
-        # Trigger 2b: Same active chat stayed selected (`sel_sender_hash` unchanged), ONLY its preview text changed!
+        # Trigger 2b: Same active chat stayed selected (`sel_sender` similar), ONLY its preview text substantially changed!
         if (
-            sel_sender_hash
-            and sel_sender_hash == self._active_row_sender_hash
-            and sel_preview_hash
-            and sel_preview_hash != self._active_row_preview_hash
-            and sel_text_crop is not None
+            sel_sender
+            and sel_preview
+            and self._active_chat_sender
+            and _is_similar_text(sel_sender, self._active_chat_sender, 0.72)
+            and not _is_similar_text(sel_preview, self._active_chat_preview, 0.72)
             and sel_full_card is not None
         ):
-            # Ignore our own outgoing green reply bubble on the right side!
             if not _is_latest_bubble_self_sent(bgr, list_x1 + 10):
-                sender, preview = self._ocr.recognize_chat_card(sel_text_crop)
                 thumb = _encode_thumb_b64(sel_full_card, max_w=280, quality=70)
                 self._dispatch_event(
                     {
                         "notificationId": f"wx_act_{uuid.uuid4().hex[:8]}",
-                        "sender": sender,
-                        "preview": preview,
+                        "sender": sel_sender,
+                        "preview": sel_preview,
                         "timestamp": int(time.time()),
                         "source": "wechat_active_chat_ocr",
                         "thumbnailBase64": thumb,
@@ -907,43 +962,38 @@ class WeChatNotificationMonitor:
                 fired = True
                 self._last_visual_event_ts = now
 
-        # Trigger 2c: Left-rail total unread badge changed while NO visible row changed (new msg below pinned chats!)
-        if not fired and rail_hash != "ZERO" and rail_hash != self._total_badge_hash:
-            # Confirm unread count actually grew (or appeared from ZERO) rather than shrunk from reading!
-            new_count: int | None = None
-            lines = self._ocr.recognize_bgr(rail_patch)
-            for ln in lines:
-                m = re.search(r"\d+", str(ln.get("text") or ""))
-                if m:
-                    new_count = int(m.group(0))
-                    break
-            grew = (self._total_badge_hash == "ZERO") or (
-                new_count is not None and (self._total_badge_count is None or new_count > self._total_badge_count)
+        # Trigger 2c: Left-rail total unread numeric count strictly increased while no visible row changed
+        if (
+            not fired
+            and not is_fg
+            and rail_count is not None
+            and self._total_badge_count is not None
+            and rail_count > self._total_badge_count
+        ):
+            self._dispatch_event(
+                {
+                    "notificationId": f"wx_tot_{uuid.uuid4().hex[:8]}",
+                    "sender": "电脑微信",
+                    "preview": f"收到新未读消息（当前共 {rail_count} 条未读，位于置顶列表下方）",
+                    "timestamp": int(time.time()),
+                    "source": "wechat_total_badge",
+                    "thumbnailBase64": None,
+                }
             )
-            if grew and not is_fg:
-                label = f"收到新未读消息（当前共 {new_count} 条未读）" if new_count else "收到新未读消息（位于置顶列表下方）"
-                self._dispatch_event(
-                    {
-                        "notificationId": f"wx_tot_{uuid.uuid4().hex[:8]}",
-                        "sender": "电脑微信",
-                        "preview": label,
-                        "timestamp": int(time.time()),
-                        "source": "wechat_total_badge",
-                        "thumbnailBase64": None,
-                    }
-                )
-                fired = True
-                self._last_visual_event_ts = now
-            if new_count is not None:
-                self._total_badge_count = new_count
-        elif rail_hash == "ZERO":
-            self._total_badge_count = 0
+            fired = True
+            self._last_visual_event_ts = now
 
-        self._badge_hashes_by_row = {k: v[0] for k, v in current_by_row.items()}
-        self._badge_seen_hashes = {v[0] for v in current_by_row.values()}
-        self._active_row_sender_hash = sel_sender_hash
-        self._active_row_preview_hash = sel_preview_hash
-        self._total_badge_hash = rail_hash
+        # Update semantic baseline (merge so temporarily scrolled-away unread cards never re-fire!)
+        merged_known = list(self._known_unread_cards)
+        for s, p, _ in current_unread_parsed:
+            if not self._is_known_card(s, p):
+                merged_known.append((s, p))
+        self._known_unread_cards = merged_known[-60:]
+        if sel_sender:
+            self._active_chat_sender = sel_sender
+            self._active_chat_preview = sel_preview
+        if rail_count is not None:
+            self._total_badge_count = rail_count
         return fired
 
     def _poll_wechat_popups(self, popup_hwnds: list[int]) -> bool:
