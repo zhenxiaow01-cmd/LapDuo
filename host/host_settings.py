@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
+import re
 import secrets
 from urllib.parse import urlparse
 
@@ -20,21 +21,31 @@ CONFIG_PATH = Path(__file__).resolve().parent / "host_config.json"
 
 
 def normalize_bark_url(raw: str) -> str:
-    """Normalize a user-pasted Bark URL (e.g. `https://api.day.app/KEY/这里改成你的内容`) to `https://api.day.app/KEY`."""
+    """
+    Normalize ANY user-pasted Bark snippet into `https://<host>/<device_key>`.
+    Handles:
+      - `curl -X GET 'https://api.day.app/KEY/这里改成你自己的推送内容'`
+      - `https://api.day.app/KEY/title/body`
+      - `https://api.day.app/KEY/`
+      - bare device key `KEY`
+    """
     text = (raw or "").strip()
     if not text:
         return ""
-    if "://" not in text:
-        # Bare device key pasted
-        clean_key = text.strip("/").split("/")[0]
-        return f"https://api.day.app/{clean_key}" if clean_key else ""
-    parsed = urlparse(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    # Extract the first http(s):// URL anywhere inside pasted text (e.g. `curl -X GET 'https://...'`)
+    match = re.search(r"https?://[^\s'\"<>]+", text)
+    if match:
+        url_part = match.group(0).rstrip("',\";)")
+        parsed = urlparse(url_part)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            parts = [p for p in parsed.path.split("/") if p]
+            if parts:
+                return f"{parsed.scheme}://{parsed.netloc}/{parts[0]}"
         return ""
-    parts = [p for p in parsed.path.split("/") if p]
-    if not parts:
-        return ""
-    return f"{parsed.scheme}://{parsed.netloc}/{parts[0]}"
+    if "://" not in text and " " not in text:
+        clean_key = text.strip("/'\" ").split("/")[0]
+        return f"https://api.day.app/{clean_key}" if len(clean_key) >= 6 else ""
+    return ""
 
 
 def format_device_id(raw: str) -> str:
