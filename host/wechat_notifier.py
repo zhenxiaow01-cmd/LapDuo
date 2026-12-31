@@ -69,6 +69,19 @@ if IS_WINDOWS:
     gdi32 = ctypes.windll.gdi32
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
+    GWL_EXSTYLE = -20
+    WS_EX_LAYERED = 0x00080000
+    WS_EX_TRANSPARENT = 0x00000020
+    WS_EX_NOACTIVATE = 0x08000000
+    LWA_ALPHA = 0x00000002
+    SW_HIDE = 0
+    SW_SHOWNOACTIVATE = 4
+    SW_MINIMIZE = 6
+    HWND_BOTTOM = 1
+    SWP_NOACTIVATE = 0x0010
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
             ("biSize", wintypes.DWORD),
@@ -389,25 +402,28 @@ def discover_wechat_wal_paths() -> list[Path]:
     return found
 
 
-def find_wechat_windows() -> tuple[int | None, list[int], bool]:
-    """Returns `(main_hwnd, popup_hwnds, is_foreground)` belonging strictly to `Weixin.exe` / `WeChat.exe`."""
+def find_wechat_windows() -> tuple[int | None, list[int], bool, bool, bool]:
+    """
+    Finds WeChat's main window even when minimized to taskbar or hidden in system tray!
+    Returns `(main_hwnd, popup_hwnds, is_foreground, is_visible, is_iconic)`.
+    """
     if not IS_WINDOWS:
-        return None, [], False
+        return None, [], False, False, False
     pids = _get_wechat_pids()
     if not pids:
-        return None, [], False
+        return None, [], False, False, False
 
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
-    main_candidates: list[tuple[int, int]] = []
+    main_candidates: list[tuple[int, int, bool, bool]] = []
     popups: list[int] = []
 
     def cb(hwnd: int, _lp: int) -> bool:
-        if not user32.IsWindowVisible(hwnd):
-            return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value not in pids:
             return True
+        vis = bool(user32.IsWindowVisible(hwnd))
+        iconic = bool(user32.IsIconic(hwnd))
         cls_buf = ctypes.create_unicode_buffer(128)
         user32.GetClassNameW(hwnd, cls_buf, 128)
         cls_name = cls_buf.value
@@ -416,24 +432,66 @@ def find_wechat_windows() -> tuple[int | None, list[int], bool]:
         user32.GetWindowTextW(hwnd, tbuf, tlen + 1)
         title = tbuf.value.strip()
 
-        rect = wintypes.RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(rect))
-        w = rect.right - rect.left
-        h = rect.bottom - rect.top
-        if w < 100 or h < 40:
+        if cls_name in ("WeChatMainWndForPC", "Qt51514QWindowIcon") and title in ("微信", "WeChat"):
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            area = max(1, (rect.right - rect.left) * (rect.bottom - rect.top))
+            # Prefer visible/non-iconic main window first, then minimized/tray main window
+            score = (10_000_000 if (vis and not iconic) else (1_000_000 if vis else 100_000)) + area
+            main_candidates.append((score, int(hwnd), vis, iconic))
             return True
 
-        if cls_name in ("WeChatMainWndForPC", "Qt51514QWindowIcon") and title in ("微信", "WeChat", "Weixin"):
-            main_candidates.append((w * h, int(hwnd)))
-        elif "ToolSaveBits" in cls_name or "Tray" in cls_name or "Notify" in cls_name:
+        if vis and ("ToolSaveBits" in cls_name or "Tray" in cls_name or "Notify" in cls_name):
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
             if 140 <= w <= 520 and 45 <= h <= 420:
                 popups.append(int(hwnd))
         return True
 
     user32.EnumWindows(WNDENUMPROC(cb), 0)
-    main_hwnd = max(main_candidates, key=lambda x: x[0])[1] if main_candidates else None
-    is_fg = bool(main_hwnd and fg_hwnd == main_hwnd)
-    return main_hwnd, popups, is_fg
+    if not main_candidates:
+        return None, popups, False, False, False
+    _, main_hwnd, is_vis, is_iconic = max(main_candidates, key=lambda x: x[0])
+    is_fg = bool(fg_hwnd == main_hwnd)
+    return main_hwnd, popups, is_fg, is_vis, is_iconic
+
+
+def capture_minimized_window_invisibly(hwnd: int) -> np.ndarray | None:
+    """
+    Captures a minimized or tray-hidden WeChat main window with ZERO visual flicker and ZERO focus steal:
+    - Temporarily sets `WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT` with `alpha=0` (100% invisible).
+    - Uses `SW_SHOWNOACTIVATE` + `HWND_BOTTOM` so Qt5 renders 1 full frame off-focus behind everything.
+    - Runs `PrintWindow(..., PW_RENDERFULLCONTENT)` and immediately restores the exact original minimized/hidden state.
+    """
+    if not IS_WINDOWS or not hwnd:
+        return None
+    was_vis = bool(user32.IsWindowVisible(hwnd))
+    was_iconic = bool(user32.IsIconic(hwnd))
+    if was_vis and not was_iconic:
+        return capture_window_bgr(hwnd)
+
+    orig_ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    try:
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, orig_ex | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
+        user32.SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA)
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        user32.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        time.sleep(0.26)
+        return capture_window_bgr(hwnd)
+    except Exception:
+        return None
+    finally:
+        try:
+            if was_iconic:
+                user32.ShowWindow(hwnd, SW_MINIMIZE)
+            elif not was_vis:
+                user32.ShowWindow(hwnd, SW_HIDE)
+            user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, orig_ex)
+        except Exception:
+            pass
 
 
 def capture_window_bgr(hwnd: int) -> np.ndarray | None:
@@ -717,14 +775,14 @@ class WeChatNotificationMonitor:
             pass
         return fired
 
-    def _poll_wechat_window(self, main_hwnd: int, is_fg: bool) -> bool:
+    def _poll_wechat_window(self, main_hwnd: int, is_fg: bool, bgr_override: np.ndarray | None = None) -> bool:
         """
-        Inspects the WeChat 4.x main window via `PrintWindow(PW_RENDERFULLCONTENT)` (works even when covered!):
+        Inspects the WeChat 4.x main window via `PrintWindow(PW_RENDERFULLCONTENT)` (works when covered OR invisibly captured!):
         1) All visible unread red-badge rows (`x in [90..142]`)
         2) Currently selected green chat row (`#07C160`) — catches incoming messages in the open chat!
         3) Left-rail total unread counter badge (`x in [32..64]`) — catches messages buried under pinned chats!
         """
-        bgr = capture_window_bgr(main_hwnd)
+        bgr = bgr_override if bgr_override is not None else capture_window_bgr(main_hwnd)
         if bgr is None:
             return False
         h, w = bgr.shape[:2]
@@ -921,11 +979,8 @@ class WeChatNotificationMonitor:
             self._last_visual_event_ts = time.monotonic()
         return fired
 
-    def _poll_minimized_wal_fallback(self, window_was_capturable: bool, visual_fired: bool) -> None:
-        """
-        Metadata-ONLY (`os.stat`) watch on WeChat's `message_0.db-wal` so messages STILL trigger a push
-        when WeChat is minimized to the taskbar or hidden in the system tray! Never opens or reads DB bytes.
-        """
+    def _poll_wal_metadata_changed(self) -> bool:
+        """Returns True ONLY when WeChat's own `message_0.db-wal` file metadata grew/updated (NEVER opens or reads DB bytes)."""
         now = time.monotonic()
         if not self._wal_paths or (now - self._last_wal_discover) > 45.0:
             self._wal_paths = discover_wechat_wal_paths()
@@ -941,54 +996,45 @@ class WeChatNotificationMonitor:
             key = str(path)
             prev = self._wal_baseline.get(key)
             self._wal_baseline[key] = sig
-            # Require size > 0 and actually grew/wrote (skip truncation to 0 during silent WAL checkpoint)
             if self._wal_initialized and prev is not None and sig != prev and st.st_size > 0 and st.st_size >= prev[1]:
                 changed = True
 
         if not self._wal_initialized:
             self._wal_initialized = True
-            return
-
-        if not changed:
-            return
-        # If visual PrintWindow already captured & sent exact sender+preview, no need for fallback!
-        if visual_fired or (now - self._last_visual_event_ts) < 3.5:
-            return
-        # Skip if user was actively interacting with foreground WeChat in the last 2.5s
-        if (now - self._last_fg_wechat_ts) < 2.5:
-            return
-
-        # Only fire the generic fallback when WeChat is minimized / closed to tray (30s cooldown to avoid muted-group spam)
-        if not window_was_capturable and (now - self._last_wal_alert_ts) >= 30.0:
-            self._last_wal_alert_ts = now
-            self._dispatch_event(
-                {
-                    "notificationId": f"wx_min_{uuid.uuid4().hex[:8]}",
-                    "sender": "电脑微信",
-                    "preview": "收到一条新微信动态（保持微信不最小化可显示具体联系人与内容）",
-                    "timestamp": int(time.time()),
-                    "source": "wechat_minimized_wal",
-                    "thumbnailBase64": None,
-                }
-            )
+            return False
+        return changed
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 if self._enabled:
+                    now = time.monotonic()
                     visual_fired = self._poll_wpn_wechat_toasts()
-                    main_hwnd, popups, is_fg = find_wechat_windows()
+                    wal_changed = self._poll_wal_metadata_changed()
+                    main_hwnd, popups, is_fg, is_vis, is_iconic = find_wechat_windows()
                     if is_fg:
-                        self._last_fg_wechat_ts = time.monotonic()
-                    window_capturable = False
-                    if main_hwnd and not user32.IsIconic(main_hwnd):
-                        window_capturable = True
+                        self._last_fg_wechat_ts = now
+
+                    if main_hwnd and is_vis and not is_iconic:
+                        # WeChat window is open on desktop (foreground OR covered behind other apps) -> direct 0-cost PrintWindow
                         if self._poll_wechat_window(main_hwnd, is_fg):
                             visual_fired = True
+                    elif main_hwnd and (not self._visual_initialized or (wal_changed and (now - self._last_wal_alert_ts) >= 2.5)):
+                        # WeChat is minimized to taskbar or hidden in system tray!
+                        # On startup (baseline) OR when WAL signals a genuine incoming write:
+                        # capture 1 frame completely invisibly (`alpha=0, HWND_BOTTOM, no focus steal`), run RapidOCR,
+                        # and restore minimized/tray state immediately! Muted groups are auto-ignored (zero red badge change)!
+                        self._last_wal_alert_ts = now
+                        if wal_changed:
+                            time.sleep(0.18)  # Give WeChat a tiny moment to update its chat list UI before grabbing
+                        inv_bgr = capture_minimized_window_invisibly(main_hwnd)
+                        if inv_bgr is not None:
+                            if self._poll_wechat_window(main_hwnd, False, bgr_override=inv_bgr):
+                                visual_fired = True
+
                     if popups:
                         if self._poll_wechat_popups(popups):
                             visual_fired = True
-                    self._poll_minimized_wal_fallback(window_capturable, visual_fired)
                     self._ocr.maybe_idle_shutdown(90.0)
             except Exception:
                 pass
